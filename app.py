@@ -4,8 +4,8 @@
 A small local app for Zahran's Mac. Pick one of the explainer-video engine's styles, give a script (or a topic),
 and Claude Code writes the film in code, checks every frame, and renders the MP4 with voice, sound and music.
 
-Run:  python3 app.py            (opens http://127.0.0.1:8795)
-Needs: Claude Code (signed in), Node, ffmpeg, Google Chrome. Settings › Check & set up installs the rest.
+Run:  python3 app.py            (opens http://127.0.0.1:8795)   ·   python3 app.py --launch  (what the Mac app runs)
+The app installs everything else it needs into ~/.grit-film-studio/tools (Install button), then you connect Claude.
 Standard library only; Python 3.9+.
 """
 import datetime
@@ -139,16 +139,42 @@ def styles():
     return _STYLES
 
 
-# ---------------------------------------------------------------- checks & setup
+# ---------------------------------------------------------------- tools the app installs for itself
+# Everything goes in ~/.grit-film-studio/tools, so nothing needs Homebrew, Terminal or admin rights.
+TOOLS = os.path.join(HOME, "tools")
+BIN = os.path.join(TOOLS, "bin")
+PYLIB = os.path.join(TOOLS, "pylib")
+PKGS = os.path.join(TOOLS, "pkgs")
+BROWSERS = os.path.join(TOOLS, "browsers")
+NODE_VERSION = "22.12.0"
+ENGINE_TARBALL = "https://codeload.github.com/doorlessai/explainer-video/tar.gz/" + ENGINE_COMMIT
+FRESH = os.environ.get("FILM_STUDIO_FRESH") == "1"  # tests: ignore Node/Claude already on this computer
+
+
 def which(cmd):
+    own = os.path.join(BIN, cmd)
+    if os.path.exists(own):
+        return own
+    if FRESH and cmd in ("node", "npm", "npx", "claude"):
+        return None
     return shutil.which(cmd) or next((p for p in ("/opt/homebrew/bin/" + cmd, "/usr/local/bin/" + cmd,
                                                    os.path.expanduser("~/.local/bin/" + cmd), os.path.expanduser("~/.claude/local/" + cmd))
                                       if os.path.exists(p)), None)
 
 
+def tool_env():
+    env = dict(os.environ)
+    env["PATH"] = os.pathsep.join([BIN] + [os.path.dirname(x) for x in (which("node"), which("ffmpeg")) if x] + [env.get("PATH", "/usr/bin:/bin")])
+    env["PLAYWRIGHT_BROWSERS_PATH"] = BROWSERS
+    ch = chrome_path()
+    if ch:
+        env["CHROME_PATH"] = ch
+    return env
+
+
 def run_ok(cmd, timeout=20):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=tool_env())
         return r.returncode == 0, (r.stdout or r.stderr).strip()[:200]
     except Exception as e:  # noqa: BLE001
         return False, str(e)[:200]
@@ -159,74 +185,355 @@ def chrome_path():
               "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"):
         if os.path.exists(p):
             return p
+    import glob
+    own = sorted(glob.glob(os.path.join(BROWSERS, "chromium-*", "chrome-mac*", "Chromium.app", "Contents", "MacOS", "Chromium")) +
+                 glob.glob(os.path.join(BROWSERS, "chromium-*", "chrome-linux*", "chrome")))
+    if own:
+        return own[-1]
     return which("google-chrome") or which("chromium") or os.environ.get("CHROME_PATH")
 
 
-def check():
-    items = []
-    claude = which("claude")
-    ok, ver = run_ok([claude, "--version"]) if claude else (False, "")
-    items.append({"id": "claude", "name": "Claude Code", "ok": ok, "detail": ver if ok else "Not found. In Terminal: curl -fsSL https://claude.ai/install.sh | bash, then run claude once to sign in."})
+def link(target, name):
+    os.makedirs(BIN, exist_ok=True)
+    dst = os.path.join(BIN, name)
+    if os.path.lexists(dst):
+        os.remove(dst)
+    os.symlink(target, dst)
+
+
+def download(url, dest):
+    """curl ships with every Mac and uses the system's certificates."""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.exists(url):  # tests can pass a local file
+        shutil.copy2(url, dest)
+        return
+    curl = shutil.which("curl")
+    if curl:
+        subprocess.run([curl, "-fsSL", "--retry", "3", "-o", dest, url], check=True, capture_output=True, text=True, timeout=1800)
+    else:
+        import urllib.request
+        urllib.request.urlretrieve(url, dest)
+
+
+def untar(archive, dest, strip=1):
+    import tarfile
+    tmp = dest + ".part"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    with tarfile.open(archive) as t:
+        for m in t.getmembers():
+            parts = m.name.split("/")[strip:]
+            if not parts or ".." in parts or m.name.startswith("/"):
+                continue
+            m.name = "/".join(parts)
+            t.extract(m, tmp)
+    shutil.rmtree(dest, ignore_errors=True)
+    os.replace(tmp, dest)
+
+
+def node_ok():
     node = which("node")
-    ok, ver = run_ok([node, "--version"]) if node else (False, "")
-    items.append({"id": "node", "name": "Node.js", "ok": ok, "detail": ver if ok else "Not found. Install from nodejs.org (LTS) or: brew install node"})
-    ff = which("ffmpeg")
-    items.append({"id": "ffmpeg", "name": "ffmpeg", "ok": bool(ff), "detail": ff or "Not found. In Terminal: brew install ffmpeg"})
-    ch = chrome_path()
-    items.append({"id": "chrome", "name": "Google Chrome", "ok": bool(ch), "detail": ch or "Not found. Install Google Chrome; the engine renders frames with it."})
-    eng = os.path.exists(os.path.join(ENGINE, "core", "runtime", "stage.js"))
-    mods = os.path.exists(os.path.join(ENGINE, "node_modules", "three"))
-    items.append({"id": "engine", "name": "Video engine (132 styles)", "ok": eng and mods,
-                  "detail": "Ready" if eng and mods else "Not installed yet: press Set up."})
-    ok, _ = run_ok([sys.executable, "-c", "import numpy, scipy, edge_tts"])
-    items.append({"id": "python", "name": "Voice & audio tools", "ok": ok, "detail": "Ready" if ok else "Not installed yet: press Set up."})
+    if not node:
+        return False, ""
+    ok, ver = run_ok([node, "--version"])
+    try:
+        return ok and int(ver.lstrip("v").split(".")[0]) >= 18, ver
+    except ValueError:
+        return False, ver
+
+
+def npm_cmd():
+    npm = which("npm")
+    if npm:
+        return [npm]
+    cli = os.path.join(TOOLS, "npm", "bin", "npm-cli.js")
+    return [which("node"), cli] if os.path.exists(cli) else None
+
+
+def py_wrapper():
+    """`python3` for the engine's audio scripts: this app's Python plus the packages in tools/pylib."""
+    os.makedirs(BIN, exist_ok=True)
+    w = os.path.join(BIN, "python3")
+    body = '#!/bin/sh\nPYTHONPATH="%s${PYTHONPATH:+:$PYTHONPATH}" exec "%s" "$@"\n' % (PYLIB, sys.executable)
+    if not os.path.exists(w) or open(w).read() != body:
+        with open(w, "w") as f:
+            f.write(body)
+        os.chmod(w, 0o755)
+    return w
+
+
+def py_ok():
+    return run_ok([py_wrapper(), "-c", "import numpy, scipy, edge_tts"])[0]
+
+
+def claude_status():
+    claude = which("claude")
+    if not claude:
+        return {"installed": False, "loggedIn": False}
+    ok, out = run_ok([claude, "auth", "status", "--json"], timeout=20)
+    try:
+        d = json.loads(out if out.startswith("{") else "{}")
+    except ValueError:
+        d = {}
+    return {"installed": True, "loggedIn": bool(d.get("loggedIn")), "method": d.get("authMethod", ""),
+            "email": d.get("email") or d.get("accountEmail") or "", "org": d.get("organizationName") or d.get("orgName") or ""}
+
+
+STEPS = [("node", "Node.js"), ("ffmpeg", "ffmpeg (video tools)"), ("engine", "Video engine (132 styles)"),
+         ("chrome", "Browser for rendering"), ("voice", "Voice & audio tools"), ("claude", "Claude Code")]
+
+
+def step_ok(sid):
+    if sid == "node":
+        return node_ok()[0]
+    if sid == "ffmpeg":
+        return bool(which("ffmpeg") and which("ffprobe"))
+    if sid == "engine":
+        return os.path.exists(os.path.join(ENGINE, "core", "runtime", "stage.js")) and os.path.exists(os.path.join(ENGINE, "node_modules", "three"))
+    if sid == "chrome":
+        return bool(chrome_path())
+    if sid == "voice":
+        return py_ok()
+    if sid == "claude":
+        return bool(which("claude"))
+    return False
+
+
+SETUP = {"running": False, "steps": {}, "error": "", "done": False}
+
+
+def setup_all():
+    SETUP.update(running=True, error="", done=False, steps={k: "checking" for k, _ in STEPS})
+    os.makedirs(TOOLS, exist_ok=True)
+    for sid, _ in STEPS:
+        if step_ok(sid):
+            SETUP["steps"][sid] = "done"
+            continue
+        SETUP["steps"][sid] = "installing"
+        try:
+            INSTALL[sid]()
+            if not step_ok(sid):
+                raise RuntimeError("installed, but it doesn't start")
+            SETUP["steps"][sid] = "done"
+        except subprocess.CalledProcessError as e:
+            SETUP["steps"][sid] = "failed"
+            SETUP["error"] = "%s: %s" % (dict(STEPS)[sid], ((e.stderr or e.stdout or "") if isinstance(e.stderr, str) else str(e)).strip()[-400:] or str(e))
+            break
+        except Exception as e:  # noqa: BLE001
+            SETUP["steps"][sid] = "failed"
+            SETUP["error"] = "%s: %s" % (dict(STEPS)[sid], e)
+            break
+    global _STYLES
+    _STYLES = None
+    SETUP.update(running=False, done=True)
+
+
+def install_node():
+    arch = "arm64" if os.uname().machine in ("arm64", "aarch64") else "x64"
+    plat = "darwin" if IS_MAC else "linux"
+    url = os.environ.get("FILM_STUDIO_NODE_TGZ") or "https://nodejs.org/dist/v{v}/node-v{v}-{p}-{a}.tar.gz".format(v=NODE_VERSION, p=plat, a=arch)
+    arc = os.path.join(TOOLS, "node.tgz")
+    download(url, arc)
+    untar(arc, os.path.join(TOOLS, "node"))
+    os.remove(arc)
+    link(os.path.join(TOOLS, "node", "bin", "node"), "node")
+    npm = os.path.join(TOOLS, "node", "lib", "node_modules", "npm", "bin")
+    if not os.path.exists(npm):  # a node build without npm (tests): fetch npm itself
+        download("https://registry.npmjs.org/npm/-/npm-10.9.2.tgz", os.path.join(TOOLS, "npm.tgz"))
+        untar(os.path.join(TOOLS, "npm.tgz"), os.path.join(TOOLS, "npm"))
+        os.remove(os.path.join(TOOLS, "npm.tgz"))
+        npm = os.path.join(TOOLS, "npm", "bin")
+    for name in ("npm", "npx"):
+        w = os.path.join(BIN, name)
+        with open(w, "w") as f:
+            f.write('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (os.path.join(BIN, "node"), os.path.join(npm, name + "-cli.js")))
+        os.chmod(w, 0o755)
+
+
+def npm_install(pkgs, cwd=None):
+    os.makedirs(PKGS, exist_ok=True)
+    args = npm_cmd() + ["install", "--no-audit", "--no-fund", "--loglevel=error"]
+    if cwd is None:
+        args += ["--prefix", PKGS] + pkgs
+    subprocess.run(args, cwd=cwd or PKGS, check=True, capture_output=True, text=True, env=tool_env(), timeout=1800)
+
+
+def install_ffmpeg():
+    npm_install(["ffmpeg-static", "@ffprobe-installer/ffprobe"])
+    nm = os.path.join(PKGS, "node_modules")
+    link(os.path.join(nm, "ffmpeg-static", "ffmpeg"), "ffmpeg")
+    import glob
+    probe = glob.glob(os.path.join(nm, "@ffprobe-installer", "*", "ffprobe"))
+    if not probe:
+        raise RuntimeError("ffprobe didn't download")
+    link(probe[0], "ffprobe")
+
+
+def install_engine():
+    src = os.environ.get("FILM_STUDIO_ENGINE_SRC")
+    if src and os.path.isdir(src):  # tests: copy a local checkout
+        shutil.rmtree(ENGINE, ignore_errors=True)
+        shutil.copytree(src, ENGINE, ignore=shutil.ignore_patterns(".git", "node_modules", "studio"))
+    else:
+        arc = os.path.join(TOOLS, "engine.tgz")
+        download(ENGINE_TARBALL, arc)
+        untar(arc, ENGINE)
+        os.remove(arc)
+    npm_install(None, cwd=ENGINE)
+
+
+def install_chrome():
+    cli = os.path.join(ENGINE, "node_modules", "playwright-core", "cli.js")
+    subprocess.run([which("node"), cli, "install", "chromium"], check=True, capture_output=True, text=True, env=tool_env(), timeout=1800)
+
+
+def install_voice():
+    os.makedirs(PYLIB, exist_ok=True)
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "numpy", "scipy", "edge-tts"],
+                       capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0 and "No module named pip" in r.stderr:
+        subprocess.run([sys.executable, "-m", "ensurepip", "--user"], capture_output=True)
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", PYLIB, "numpy", "scipy", "edge-tts"], capture_output=True, text=True, timeout=1800)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout)[-400:])
+
+
+def install_claude():
+    npm_install(["@anthropic-ai/claude-code"])
+    link(os.path.join(PKGS, "node_modules", ".bin", "claude"), "claude")
+
+
+INSTALL = {"node": install_node, "ffmpeg": install_ffmpeg, "engine": install_engine, "chrome": install_chrome,
+           "voice": install_voice, "claude": install_claude}
+
+
+# ---------------------------------------------------------------- connecting Claude
+LOGIN = {"proc": None, "fd": None, "url": "", "running": False, "error": ""}
+
+
+def login_start(console=False):
+    import pty
+    login_stop()
+    claude = which("claude")
+    if not claude:
+        raise RuntimeError("Install first: Claude Code isn't installed yet.")
+    master, slave = pty.openpty()
+    cmd = [claude, "auth", "login"] + (["--console"] if console else [])
+    proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=tool_env(), start_new_session=True, close_fds=True)
+    os.close(slave)
+    LOGIN.update(proc=proc, fd=master, url="", running=True, error="")
+
+    def reader():
+        buf = ""
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf = (buf + chunk.decode("utf-8", "replace"))[-20000:]
+            clean = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", " ", buf)
+            clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", clean)
+            m = re.findall(r"https://\S+?(?=\s|$)", clean)
+            if m and not LOGIN["url"]:
+                LOGIN["url"] = m[0]
+        proc.wait()
+        LOGIN["running"] = False
+    threading.Thread(target=reader, daemon=True).start()
+
+
+def login_code(code):
+    if LOGIN["fd"] is None or not LOGIN["running"]:
+        raise RuntimeError("Start the sign-in first.")
+    os.write(LOGIN["fd"], (code.strip() + "\r").encode())
+
+
+def login_stop():
+    p = LOGIN.get("proc")
+    if p and p.poll() is None:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if LOGIN.get("fd") is not None:
+        try:
+            os.close(LOGIN["fd"])
+        except OSError:
+            pass
+    LOGIN.update(proc=None, fd=None, running=False)
+
+
+def key_check(k):
+    """Free check: list models with the key. Returns (ok, message)."""
+    curl = shutil.which("curl")
+    if not curl:
+        return True, "Saved (couldn't test it on this computer)."
+    r = subprocess.run([curl, "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "20", "-H", "@-",
+                        "https://api.anthropic.com/v1/models"], input="x-api-key: %s\nanthropic-version: 2023-06-01\n" % k,
+                       capture_output=True, text=True)
+    code = r.stdout.strip()
+    if code == "200":
+        return True, "Key works."
+    if code in ("401", "403"):
+        return False, "Anthropic didn't accept that key. Check it in the Claude Console."
+    return True, "Saved, but couldn't reach Anthropic to test it (code %s)." % (code or "none")
+
+
+def connection():
     s = settings()
-    items.append({"id": "connection", "name": "Claude connection", "ok": s["connection"] == "subscription" or bool(key_get()),
-                  "detail": "Your Claude plan (via Claude Code's sign-in)" if s["connection"] == "subscription" else
-                  ("API key saved in your Keychain" if key_get() else "API key mode, but no key saved yet.")})
+    if s["connection"] == "apikey":
+        ok = bool(key_get())
+        return {"mode": "apikey", "ok": ok, "detail": "API key saved in your Keychain" if ok else "No API key saved yet"}
+    st = claude_status()
+    who = st.get("email") or st.get("org") or ""
+    return {"mode": "subscription", "ok": st["loggedIn"], "installed": st["installed"],
+            "detail": ("Signed in" + (" as " + who if who else "")) if st["loggedIn"] else ("Not signed in yet" if st["installed"] else "Install first")}
+
+
+def check():
+    items = [{"id": sid, "name": name, "ok": step_ok(sid)} for sid, name in STEPS]
+    c = connection()
+    items.append({"id": "connection", "name": "Claude connection", "ok": c["ok"], "detail": c["detail"]})
     return items
 
 
-SETUP = {"running": False, "log": [], "done": False, "ok": False}
+# ---------------------------------------------------------------- usage (what Claude used, per run)
+USAGE_FILE = os.path.join(HOME, "usage.jsonl")
 
 
-def setup_engine():
-    SETUP.update(running=True, log=[], done=False, ok=False)
+def log_usage(p, job, result):
+    u = result.get("usage") or {}
+    row = {"at": now(), "project": p["id"], "title": p["title"], "kind": job["kind"], "mode": settings()["connection"],
+           "cost": round(float(result.get("total_cost_usd") or 0), 4), "input": int(u.get("input_tokens") or 0),
+           "output": int(u.get("output_tokens") or 0), "cacheRead": int(u.get("cache_read_input_tokens") or 0),
+           "cacheWrite": int(u.get("cache_creation_input_tokens") or 0), "turns": int(result.get("num_turns") or 0),
+           "minutes": round((result.get("duration_ms") or 0) / 60000.0, 1), "models": sorted((result.get("modelUsage") or {}).keys()),
+           "ok": not result.get("is_error")}
+    os.makedirs(HOME, exist_ok=True)
+    with open(USAGE_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
 
-    def say(m):
-        SETUP["log"].append(m)
 
+def usage():
+    rows = []
     try:
-        os.makedirs(HOME, exist_ok=True)
-        git = which("git")
-        if not os.path.exists(os.path.join(ENGINE, ".git")):
-            if not git:
-                raise RuntimeError("git isn't installed. In Terminal: xcode-select --install")
-            say("Downloading the video engine (about 120 MB)…")
-            subprocess.run([git, "clone", "--filter=blob:none", ENGINE_REPO, ENGINE], check=True, capture_output=True, text=True)
-        say("Pinning the tested version…")
-        subprocess.run([git, "-C", ENGINE, "checkout", "-q", ENGINE_COMMIT], check=True, capture_output=True, text=True)
-        npm = which("npm")
-        if not npm:
-            raise RuntimeError("Node.js isn't installed. Install it from nodejs.org, then press Set up again.")
-        say("Installing the engine's packages…")
-        subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=ENGINE, check=True, capture_output=True, text=True)
-        say("Installing voice and audio tools…")
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "-q", "numpy", "scipy", "edge-tts"], capture_output=True, text=True)
-        if r.returncode != 0:
-            r = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "--break-system-packages", "-q", "numpy", "scipy", "edge-tts"], capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError("Couldn't install the voice tools: " + (r.stderr or "")[-300:])
-        global _STYLES
-        _STYLES = None
-        say("Done. %d styles ready." % len(styles()))
-        SETUP["ok"] = True
-    except subprocess.CalledProcessError as e:
-        say("Failed: " + ((e.stderr or e.stdout or str(e)) if isinstance(e.stderr, str) else str(e))[-400:])
-    except Exception as e:  # noqa: BLE001
-        say("Failed: %s" % e)
-    finally:
-        SETUP.update(running=False, done=True)
+        with open(USAGE_FILE, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    today, month = now()[:10], now()[:7]
+
+    def total(rs):
+        return {"runs": len(rs), "cost": round(sum(r["cost"] for r in rs), 2), "minutes": round(sum(r["minutes"] for r in rs), 1),
+                "tokens": sum(r["input"] + r["output"] + r["cacheRead"] + r["cacheWrite"] for r in rs),
+                "output": sum(r["output"] for r in rs)}
+    return {"today": total([r for r in rows if r["at"].startswith(today)]), "month": total([r for r in rows if r["at"].startswith(month)]),
+            "all": total(rows), "rows": list(reversed(rows))[:300], "mode": settings()["connection"]}
 
 
 # ---------------------------------------------------------------- jobs (one at a time)
@@ -283,11 +590,7 @@ def claude_cmd(prompt, p, resume=None):
                       "Bash(ls *)", "Bash(mkdir *)", "Bash(cat *)", "Bash(cp *)"])
     cmd = [which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--permission-mode", "acceptEdits", "--allowedTools", tools]
-    env = dict(os.environ)
-    ch = chrome_path()
-    if ch:
-        env["CHROME_PATH"] = ch
-    env["PATH"] = os.pathsep.join([os.path.dirname(x) for x in (which("node"), which("ffmpeg")) if x] + [env.get("PATH", "")])
+    env = tool_env()
     if s["connection"] == "apikey":
         k = key_get()
         if not k:
@@ -396,6 +699,8 @@ def run_job(job):
         finish(job, p, False, "Stopped.")
         return
     p["session"] = result.get("session_id") or p.get("session")
+    if result:
+        log_usage(p, job, result)
     if result.get("total_cost_usd") is not None:
         p["cost"] = round(float(p.get("cost") or 0) + float(result["total_cost_usd"]), 2)
     film = os.path.join(work, "out", "film.mp4")
@@ -551,7 +856,18 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/styles":
             return self.send(200, styles())
         if path == "/api/check":
-            return self.send(200, {"items": check(), "setup": {k: SETUP[k] for k in ("running", "log", "done", "ok")}})
+            return self.send(200, {"items": check(), "setup": {"running": SETUP["running"], "done": SETUP["done"], "error": SETUP["error"],
+                                   "steps": [{"id": k, "name": n, "state": SETUP["steps"].get(k) or ("done" if step_ok(k) else "todo")} for k, n in STEPS]}})
+        if path == "/api/ping":
+            return self.send(200, {"app": "grit-film-studio"})
+        if path == "/api/connect":
+            c = connection()
+            c.update(loginRunning=LOGIN["running"], loginUrl=LOGIN["url"], loginError=LOGIN["error"])
+            return self.send(200, c)
+        if path == "/api/usage":
+            return self.send(200, usage())
+        if path == "/api/app":
+            return self.send(200, {"mac": IS_MAC, "openAtLogin": os.path.exists(LOGIN_ITEM)})
         if path == "/api/projects":
             out = []
             for p in projects():
@@ -604,14 +920,52 @@ class H(BaseHTTPRequestHandler):
             k = (b.get("key") or "").strip()
             if not k.startswith("sk-ant-"):
                 return self.send(400, {"error": "That doesn't look like an Anthropic API key (they start with sk-ant-)."})
+            good, msg = key_check(k)
+            if not good:
+                return self.send(400, {"error": msg})
             try:
                 key_set(k)
             except Exception as e:  # noqa: BLE001
                 return self.send(500, {"error": str(e)})
+            s = load_json(SETTINGS_FILE, {})
+            s["connection"] = "apikey"
+            save_json(SETTINGS_FILE, s)
+            return self.send(200, {"ok": True, "message": msg})
+        if path == "/api/connect/login":
+            try:
+                login_start()
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, {"error": str(e)})
+            s = load_json(SETTINGS_FILE, {})
+            s["connection"] = "subscription"
+            save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True})
+        if path == "/api/connect/code":
+            try:
+                login_code(b.get("code") or "")
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, {"error": str(e)})
+            return self.send(200, {"ok": True})
+        if path == "/api/connect/logout":
+            claude = which("claude")
+            if claude:
+                run_ok([claude, "auth", "logout"])
+            return self.send(200, {"ok": True})
+        if path == "/api/app/login-item":
+            try:
+                set_login_item(bool(b.get("on")))
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, {"error": str(e)})
+            return self.send(200, {"ok": True})
+        if path == "/api/app/quit":
+            if any(j["status"] in ("queued", "working") for j in JOBS.values()) and not b.get("force"):
+                return self.send(409, {"error": "busy"})
+            self.send(200, {"ok": True})
+            threading.Timer(0.3, lambda: os._exit(0)).start()
+            return
         if path == "/api/setup":
             if not SETUP["running"]:
-                threading.Thread(target=setup_engine, daemon=True).start()
+                threading.Thread(target=setup_all, daemon=True).start()
             return self.send(200, {"ok": True})
         if path == "/api/make":
             style = b.get("style", "")
@@ -661,7 +1015,67 @@ class H(BaseHTTPRequestHandler):
         return self.send(404, {"error": "not found"})
 
 
+LOGIN_ITEM = os.path.expanduser("~/Library/LaunchAgents/io.grittech.filmstudio.plist")
+
+
+def set_login_item(on):
+    """Start the studio in the background when you log in to your Mac (a per-user LaunchAgent)."""
+    if not IS_MAC:
+        raise RuntimeError("Only on a Mac.")
+    if not on:
+        subprocess.run(["launchctl", "unload", LOGIN_ITEM], capture_output=True)
+        if os.path.exists(LOGIN_ITEM):
+            os.remove(LOGIN_ITEM)
+        return
+    os.makedirs(os.path.dirname(LOGIN_ITEM), exist_ok=True)
+    args = "".join("<string>%s</string>" % x.replace("&", "&amp;").replace("<", "&lt;") for x in (sys.executable, os.path.abspath(__file__), "--no-browser"))
+    with open(LOGIN_ITEM, "w") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>io.grittech.filmstudio</string>'
+                '<key>ProgramArguments</key><array>%s</array><key>RunAtLoad</key><true/>'
+                '<key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>\n'
+                % (args, os.path.join(HOME, "server.log"), os.path.join(HOME, "server.log")))
+
+
+def server_up():
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % PORT, timeout=1.5) as r:
+            return b"grit-film-studio" in r.read()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def open_window(url):
+    """An app-style window (no tabs or address bar) when a Chrome-family browser is here; else the default browser."""
+    ch = chrome_path()
+    if ch and IS_MAC:
+        subprocess.Popen([ch, "--app=" + url, "--user-data-dir=" + os.path.join(HOME, "window"), "--no-first-run",
+                          "--no-default-browser-check", "--window-size=1400,900"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    else:
+        webbrowser.open(url)
+
+
+def launch():
+    """What the app icon runs: start the studio in the background if it isn't running, then open its window.
+    Closing the window leaves it running, so videos keep being made."""
+    url = "http://127.0.0.1:%d/" % PORT
+    if not server_up():
+        os.makedirs(HOME, exist_ok=True)
+        log = open(os.path.join(HOME, "server.log"), "a")
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--no-browser"], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                         start_new_session=True, cwd=APP_DIR)
+        for _ in range(60):
+            time.sleep(0.25)
+            if server_up():
+                break
+    open_window(url)
+
+
 def main():
+    if "--launch" in sys.argv:
+        return launch()
     os.makedirs(HOME, exist_ok=True)
     os.makedirs(settings()["library"], exist_ok=True)
     for p in projects():  # a restart stops any job that was running

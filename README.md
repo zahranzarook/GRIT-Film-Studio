@@ -1,60 +1,33 @@
 # GRIT Film Studio
 
-A personal desktop app for making explainer videos. Paste a script (or just a topic), pick one of 132 video styles, and Claude writes the film, checks every frame, records the voice and renders an MP4. Then ask for changes in plain words.
+A Mac app for making explainer videos. Paste a script (or just a topic), pick one of 132 video styles, and Claude writes the film, checks every frame, records the voice and renders an MP4. Then ask for changes in plain words.
 
-The styles and rendering come from the open-source [explainer-video](https://github.com/doorlessai/explainer-video) engine (MIT), pinned to a tested commit.
+The styles and rendering come from the open-source [explainer-video](https://github.com/doorlessai/explainer-video) engine (MIT), pinned to a tested version.
 
-## What you need (Mac)
+## Install
 
-1. **Claude Code**, signed in to your Claude plan:
-   ```
-   curl -fsSL https://claude.ai/install.sh | bash
-   claude        # sign in once, then type /exit
-   ```
-   Or use an API key instead (Settings → Claude → API key). The key is kept in your Mac's Keychain, never in a file.
-2. **Node.js 20+**: `brew install node`
-3. **ffmpeg**: `brew install ffmpeg`
-4. **Google Chrome** (normal install in /Applications)
-5. **Python 3.9+** (already on macOS with the Xcode command line tools)
+1. Unzip and drag **GRIT Film Studio** into Applications. Open it.
+   - Until the app is signed with an Apple Developer ID, macOS will block it the first time: open **System Settings → Privacy & Security** and click **Open Anyway** (once).
+2. **Install**: one button. The app downloads what it needs into its own folder (`~/.grit-film-studio`): Node.js, ffmpeg, the video engine, a browser for rendering (skipped if you have Chrome), voice tools and Claude Code. No Terminal, no Homebrew, no admin password.
+3. **Connect Claude**, either:
+   - **Sign in with Claude**: uses your Claude Pro or Max plan (no extra bill; counts toward your plan's limits), or
+   - **API key** from the Claude Console: paid per video. The key is checked, then kept in your Mac's Keychain, never in a file.
 
-## Start
+## Using it
 
-Double-click **start.command**. The first time, macOS may ask you to allow it: right-click → Open.
+- **Styles**: browse, search, open any style for a live demo, then **Use this style**.
+- **New video**: title, script or topic, notes, vertical or horizontal, voice, length. A film usually takes 10–30 minutes.
+- **My videos**: watch progress, play the film, ask for changes (every version is kept), Show in Finder. Films are saved to `~/Movies/GRIT Film Studio/`.
+- **Usage**: what Claude used for every run, plus today, this month and all-time totals: tokens, Claude time and cost. On an API key the cost is what you're charged; on a Claude plan it's what the same work would cost on the API (your plan's own limits are at claude.ai → Settings → Usage).
+- **Keeps running**: closing the window doesn't stop it. Videos keep being made in the background; open the app again to see them. Settings has **Start when I log in** and **Quit the studio**.
 
-Or from Terminal:
-```
-python3 app.py
-```
-It opens http://127.0.0.1:8795 in your browser. Only this computer can reach it.
+## For developers
 
-First time: go to **Settings → Set up / repair the engine**. This downloads the engine (about 5 minutes), its Node packages and the voice tools. Every row in "Check & set up" should then show a tick.
-
-## Making a video
-
-1. **Styles**: browse, search and open any style to see its live demo. Click **Use this style**.
-2. Add a title, then either your script or a topic, plus any notes for Claude.
-3. Choose vertical 9:16 or horizontal 16:9, a voice and a length. Click **Make video**.
-4. Watch progress under **My videos**. A film usually takes 10–30 minutes; you can keep using the app while it works.
-5. When it's ready, play it, then type changes under **Ask for changes**. Claude carries on the same session, and each version is saved separately.
-
-Finished films are saved to `~/Movies/GRIT Film Studio/<date> <title>/` (you can change this in Settings), together with the narration script.
-
-## Costs
-
-- **My Claude plan**: uses your plan's limits; no extra bill.
-- **API key**: paid per video. The app shows the approximate cost on each video.
-
-## Notes
-
-- "Remove from list" only hides a video in the app. Your files in the videos folder are never deleted.
-- **Stop** cancels a running job safely.
-- App data lives in `~/.grit-film-studio` (the engine plus working files for each video).
-- Port: set `FILM_STUDIO_PORT` to change it.
-
-## Development
-
-`tests/fake_claude.py` stands in for `claude` so the whole flow can be tested without spending usage:
-```
-mkdir -p /tmp/fake && cp tests/fake_claude.py /tmp/fake/claude && chmod +x /tmp/fake/claude
-PATH=/tmp/fake:$PATH FAKE_FILM=some.mp4 FAKE_POSTER=some.webp python3 app.py
-```
+- `python3 app.py` runs it from source (opens http://127.0.0.1:8795). `python3 packaging/build_app.py` builds `dist/GRIT Film Studio.app` and a zip.
+- Standard library only, Python 3.9+. The app finds a Python 3.9+ on the Mac, or downloads a private one the first time.
+- `tests/fake_claude.py` stands in for `claude` (including `auth status`) so the whole flow can be tested without using Claude:
+  ```
+  mkdir -p /tmp/fake && cp tests/fake_claude.py /tmp/fake/claude && chmod +x /tmp/fake/claude
+  PATH=/tmp/fake:$PATH FAKE_FILM=some.mp4 FAKE_POSTER=some.webp python3 app.py
+  ```
+- Test switches: `FILM_STUDIO_HOME`, `FILM_STUDIO_PORT`, `FILM_STUDIO_FRESH=1` (ignore Node/Claude already installed), `FILM_STUDIO_NODE_TGZ`, `FILM_STUDIO_ENGINE_SRC`.

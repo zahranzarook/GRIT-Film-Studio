@@ -12,12 +12,31 @@
   <nav>
     <button data-tab="gallery" class="on">Styles</button>
     <button data-tab="library">My videos <span id="busyDot" class="dot" hidden></span></button>
+    <button data-tab="usage">Usage</button>
     <button data-tab="settings">Settings</button>
   </nav>
   <button id="newBtn" class="cta">+ New video</button>
 </header>
 
 <main>
+  <section id="start" class="tab">
+    <div class="welcome">
+      <h1>Welcome to GRIT Film Studio</h1>
+      <p class="muted">Two steps and you're making videos.</p>
+      <div class="panel step" id="stepInstall">
+        <div class="stephead"><span class="num">1</span><div><h2>Install</h2><p class="muted">Downloads the video engine and the tools it needs into the app's own folder. About 5–10 minutes, once.</p></div></div>
+        <div id="steps" class="steps"></div>
+        <p id="setupErr" class="bad" hidden></p>
+        <button id="installBtn" class="btn">Install</button>
+      </div>
+      <div class="panel step" id="stepConnect">
+        <div class="stephead"><span class="num">2</span><div><h2>Connect Claude</h2><p class="muted">Claude makes the films. Use your Claude plan, or an API key.</p></div></div>
+        <div class="connect"></div>
+      </div>
+      <div class="row"><button id="startGo" class="btn" disabled>Start making videos →</button></div>
+    </div>
+  </section>
+
   <section id="gallery" class="tab on">
     <div class="bar">
       <input id="q" type="search" placeholder="Search styles: paper, map, stick figure, 3D, money…">
@@ -31,23 +50,14 @@
     <div id="lib" class="lib"></div>
   </section>
 
+  <section id="usage" class="tab">
+    <div id="usageBody"></div>
+  </section>
+
   <section id="settings" class="tab">
     <div class="panel">
-      <h2>Check &amp; set up</h2>
-      <p class="muted">Everything the studio needs on this Mac.</p>
-      <div id="checks" class="checks"></div>
-      <button id="setupBtn" class="btn">Set up / repair the engine</button>
-      <pre id="setupLog" class="log" hidden></pre>
-    </div>
-    <div class="panel">
       <h2>Claude</h2>
-      <label class="radio"><input type="radio" name="conn" value="subscription"> <b>My Claude plan</b> <span class="muted">uses Claude Code's sign-in; counts toward your plan's limits</span></label>
-      <label class="radio"><input type="radio" name="conn" value="apikey"> <b>API key</b> <span class="muted">paid per video; the key stays in your Mac's Keychain</span></label>
-      <div id="keyRow" class="row" hidden>
-        <input id="keyIn" type="password" placeholder="sk-ant-…" autocomplete="off">
-        <button id="keySave" class="btn">Save key</button>
-        <button id="keyDel" class="btn ghost">Remove key</button>
-      </div>
+      <div class="connect"></div>
       <label>Model
         <select id="model"><option value="">Claude Code's default</option><option value="opus">Opus (best films)</option><option value="sonnet">Sonnet (faster, cheaper)</option></select>
       </label>
@@ -59,6 +69,17 @@
       <label>Length (seconds) <input id="defSeconds" type="number" min="15" max="600" step="5"></label>
       <label>Videos folder <input id="libDir" type="text"></label>
       <button id="saveDefaults" class="btn">Save</button>
+    </div>
+    <div class="panel">
+      <h2>Keep running</h2>
+      <p class="muted">Closing the window doesn't stop the studio: videos keep being made in the background. Open the app again to see them.</p>
+      <label class="radio" id="loginRow"><input type="checkbox" id="atLogin"> <b>Start when I log in to my Mac</b> <span class="muted">runs in the background, no window</span></label>
+      <div class="row"><button id="quitBtn" class="btn ghost">Quit the studio</button></div>
+    </div>
+    <div class="panel">
+      <h2>Installed tools</h2>
+      <div id="checks" class="checks"></div>
+      <button id="setupBtn" class="btn ghost">Repair / install again</button>
     </div>
   </section>
 </main>

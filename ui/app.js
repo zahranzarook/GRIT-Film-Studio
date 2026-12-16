@@ -11,7 +11,7 @@ async function api(path, body) {
   return j;
 }
 function toast(m) { const t = $("#toast"); t.textContent = m; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => t.hidden = true, 3500); }
-function tab(name) { $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name)); $$(".tab").forEach(t => t.classList.toggle("on", t.id === name)); if (name === "library") loadLibrary(); if (name === "settings") loadChecks(); }
+function tab(name) { $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name)); $$(".tab").forEach(t => t.classList.toggle("on", t.id === name)); if (name === "library") loadLibrary(); if (name === "settings") loadSettings(); if (name === "usage") loadUsage(); if (name === "start") loadStart(); }
 function openSheet(html) { $("#sheetBody").innerHTML = html; $("#sheet").hidden = false; }
 function closeSheet() { $("#sheet").hidden = true; $("#sheetBody").innerHTML = ""; }
 
@@ -149,19 +149,98 @@ function follow(jobId, pid) {
   tick();
 }
 
-// ---------------- settings
-async function loadChecks() {
+// ---------------- connect Claude (welcome screen and Settings share this)
+let connPoll = null;
+async function renderConnect() {
+  const boxes = $$(".connect").filter(b => b.offsetParent !== null);
+  if (!boxes.length) return;
+  const c = await api("/api/connect");
+  const showChoices = !c.ok || S.switching;
+  const html = !showChoices ? `
+    <div class="linked"><div><b class="ok">✓ ${c.mode === "apikey" ? "API key" : "Claude plan"}</b> <span class="muted">${esc(c.detail)}</span></div>
+      <div class="row" style="margin:0"><button class="btn ghost" data-act="switch">Change</button>${c.mode === "apikey" ? `<button class="btn ghost" data-act="delkey">Remove key</button>` : `<button class="btn ghost" data-act="logout">Sign out</button>`}</div></div>` : `
+    <div class="choices">
+      <div class="choice"><h3>My Claude plan</h3><p class="muted">Pro or Max. Uses your plan's limits, no extra bill.</p>
+        ${c.loginRunning ? `<p>Finish signing in in your browser.${c.loginUrl ? ` <a href="${esc(c.loginUrl)}" target="_blank" rel="noopener">Open the sign-in page</a>` : ""}</p>
+          <label>If it shows you a code, paste it here <div class="row" style="margin-top:6px"><input type="text" class="codeIn" placeholder="Code"><button class="btn" data-act="code">Send</button></div></label>`
+        : `<button class="btn" data-act="login" ${c.installed === false ? "disabled title='Install first'" : ""}>Sign in with Claude</button>`}</div>
+      <div class="choice"><h3>API key</h3><p class="muted">From the Claude Console. Paid per video; kept in your Mac's Keychain.</p>
+        <div class="row" style="margin-top:0"><input type="password" class="keyIn" placeholder="sk-ant-…" autocomplete="off"><button class="btn" data-act="key">Save</button></div></div>
+    </div>
+    ${c.ok ? `<div class="row"><button class="btn ghost" data-act="cancel">Cancel</button></div>` : ""}`;
+  boxes.forEach(b => { if (b._html !== html) { const v = b.querySelector(".keyIn")?.value, cv = b.querySelector(".codeIn")?.value; b.innerHTML = html; b._html = html; if (v && b.querySelector(".keyIn")) b.querySelector(".keyIn").value = v; if (cv && b.querySelector(".codeIn")) b.querySelector(".codeIn").value = cv; } });
+  clearTimeout(connPoll);
+  if (c.loginRunning || (!c.ok && $("#start").classList.contains("on"))) connPoll = setTimeout(() => { renderConnect(); if ($("#start").classList.contains("on")) loadStart(true); }, 2000);
+  return c;
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".connect [data-act]"); if (!b) return;
+  const box = b.closest(".connect"), act = b.dataset.act;
+  try {
+    if (act === "login") { await api("/api/connect/login", {}); toast("A browser window opened. Sign in to Claude there."); S.switching = false; }
+    if (act === "code") { await api("/api/connect/code", { code: box.querySelector(".codeIn").value }); toast("Code sent."); }
+    if (act === "key") { const r = await api("/api/key", { key: box.querySelector(".keyIn").value }); toast(r.message || "Key saved."); S.switching = false; }
+    if (act === "delkey") { if (!confirm("Remove the API key from your Keychain?")) return; await api("/api/key", { delete: true }); toast("Key removed."); }
+    if (act === "logout") { if (!confirm("Sign Claude Code out on this Mac?")) return; await api("/api/connect/logout", {}); toast("Signed out."); }
+    if (act === "switch") S.switching = true;
+    if (act === "cancel") S.switching = false;
+  } catch (err) { toast(err.message); }
+  S.settings = (await api("/api/state")).settings;
+  renderConnect(); if ($("#start").classList.contains("on")) loadStart(true);
+});
+
+// ---------------- welcome: install, then connect
+async function loadStart(quiet) {
   const r = await api("/api/check");
-  $("#checks").innerHTML = r.items.map(i => `<div class="check"><b class="${i.ok ? "ok" : "bad"}">${i.ok ? "✓" : "✕"} ${esc(i.name)}</b><span class="muted">${esc(i.detail)}</span></div>`).join("");
-  const log = $("#setupLog"); log.hidden = !r.setup.log.length; log.textContent = r.setup.log.join("\n");
-  $("#setupBtn").disabled = r.setup.running;
-  if (r.setup.running) setTimeout(loadChecks, 2000); else if (r.setup.done && r.setup.ok) boot();
+  const installed = r.items.filter(i => i.id !== "connection").every(i => i.ok);
+  const conn = r.items.find(i => i.id === "connection");
+  const label = { done: "Ready", installing: "Installing…", checking: "Checking…", failed: "Didn't work", todo: "Not installed" };
+  $("#steps").innerHTML = r.setup.steps.map(x => `<div class="st ${x.state}"><span>${esc(x.name)}</span><span class="s">${label[x.state] || x.state}</span></div>`).join("");
+  $("#setupErr").hidden = !r.setup.error; $("#setupErr").textContent = r.setup.error ? "Problem: " + r.setup.error : "";
+  $("#installBtn").hidden = installed; $("#installBtn").disabled = r.setup.running;
+  $("#installBtn").textContent = r.setup.running ? "Installing…" : r.setup.error ? "Try again" : "Install";
+  $("#stepInstall").classList.toggle("done", installed);
+  $("#stepConnect").classList.toggle("locked", !r.items.find(i => i.id === "claude").ok);
+  $("#stepConnect").classList.toggle("done", conn.ok);
+  $("#startGo").disabled = !(installed && conn.ok);
+  if (!quiet) renderConnect();
+  if (r.setup.running) setTimeout(() => loadStart(true), 1500);
+  else if (S._wasRunning) { S._wasRunning = false; renderConnect(); }
+  if (r.setup.running) S._wasRunning = true;
+  return { installed, connected: conn.ok };
+}
+
+// ---------------- usage
+const n0 = x => Number(x || 0).toLocaleString();
+const money = x => "$" + Number(x || 0).toFixed(2);
+async function loadUsage() {
+  const u = await api("/api/usage");
+  const plan = u.mode === "subscription";
+  const stat = (k, t) => `<div class="stat"><div class="k">${k}</div><div class="v">${money(t.cost)}</div><div class="d">${t.runs} run${t.runs === 1 ? "" : "s"} · ${n0(t.tokens)} tokens · ${t.minutes} min of Claude time</div></div>`;
+  $("#usageBody").innerHTML = `
+    <div class="note">${plan
+      ? `You're on your <b>Claude plan</b>, so you aren't billed these amounts: they show what the same work would cost on the API, to compare videos. Your plan's own limits are at <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">claude.ai › Settings › Usage</a>.`
+      : `You're using an <b>API key</b>: these are the amounts Anthropic charges for each run (as Claude Code reports them).`}</div>
+    <div class="stats">${stat("Today", u.today)}${stat("This month", u.month)}${stat("All time", u.all)}</div>
+    <div class="panel" style="max-width:none">
+      <h2>Every run</h2>
+      ${u.rows.length ? `<table class="use"><thead><tr><th>When</th><th>Video</th><th>Run</th><th class="n">Cost</th><th class="n">Tokens in</th><th class="n">Tokens out</th><th class="n">Cached</th><th class="n">Steps</th><th class="n">Minutes</th></tr></thead><tbody>
+        ${u.rows.map(r => `<tr><td>${esc(r.at)}</td><td>${esc(r.title)}</td><td>${r.kind === "make" ? "New video" : "Changes"}${r.ok ? "" : " <span class='bad'>(failed)</span>"}${r.mode === "apikey" ? "" : " <span class='muted'>· plan</span>"}</td><td class="n">${money(r.cost)}</td><td class="n">${n0(r.input + r.cacheWrite)}</td><td class="n">${n0(r.output)}</td><td class="n">${n0(r.cacheRead)}</td><td class="n">${r.turns}</td><td class="n">${r.minutes}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="empty">Nothing yet. Each video you make shows up here with what Claude used.</div>`}
+    </div>`;
+}
+
+// ---------------- settings
+async function loadSettings() {
+  renderConnect();
+  const r = await api("/api/check");
+  $("#checks").innerHTML = r.items.filter(i => i.id !== "connection").map(i => `<div class="check"><b class="${i.ok ? "ok" : "bad"}">${i.ok ? "✓" : "✕"} ${esc(i.name)}</b></div>`).join("");
   const s = S.settings;
-  $$("input[name=conn]").forEach(x => x.checked = x.value === s.connection);
-  $("#keyRow").hidden = s.connection !== "apikey";
   $("#model").value = s.model || "";
   $("#defVoice").innerHTML = S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("");
   $("#defAspect").value = s.aspect; $("#defSeconds").value = s.seconds; $("#libDir").value = s.library;
+  const a = await api("/api/app");
+  $("#loginRow").hidden = !a.mac; $("#atLogin").checked = a.openAtLogin;
 }
 async function saveSettings(extra) { await api("/api/settings", extra); S.settings = (await api("/api/state")).settings; }
 
@@ -170,10 +249,10 @@ async function boot() {
   const st = await api("/api/state");
   Object.assign(S, { settings: st.settings, voices: st.voices, groups: st.groups });
   S.styles = await api("/api/styles");
-  $("#setupHint").hidden = st.engine && S.styles.length;
-  $("#setupHint").innerHTML = `The video engine isn't installed yet. Open <b>Settings</b> and press <b>Set up the engine</b> (one time, a few minutes).`;
   renderGallery();
   loadLibrary();
+  const ready = await loadStart(true);
+  if (!ready.installed || !ready.connected) tab("start");
 }
 document.addEventListener("click", e => {
   const t = e.target.closest("[data-tab],[data-g],[data-style],[data-use],[data-close],[data-p]");
@@ -187,11 +266,16 @@ document.addEventListener("click", e => {
 });
 $("#q").addEventListener("input", e => { S.q = e.target.value; renderGallery(); });
 $("#newBtn").onclick = () => newVideo();
-$("#setupBtn").onclick = async () => { await api("/api/setup", {}); loadChecks(); };
-$$("input[name=conn]").forEach(x => x.onchange = async () => { await saveSettings({ connection: x.value }); loadChecks(); });
+$("#installBtn").onclick = async () => { await api("/api/setup", {}); S._wasRunning = true; loadStart(true); };
+$("#setupBtn").onclick = async () => { await api("/api/setup", {}); tab("start"); };
+$("#startGo").onclick = async () => { await boot(); tab("gallery"); };
 $("#model").onchange = e => saveSettings({ model: e.target.value });
-$("#keySave").onclick = async () => { try { await api("/api/key", { key: $("#keyIn").value }); $("#keyIn").value = ""; toast("Key saved in your Keychain."); loadChecks(); } catch (e) { toast(e.message); } };
-$("#keyDel").onclick = async () => { await api("/api/key", { delete: true }); toast("Key removed."); loadChecks(); };
+$("#atLogin").onchange = async e => { try { await api("/api/app/login-item", { on: e.target.checked }); toast(e.target.checked ? "It will start when you log in." : "Won't start at login."); } catch (err) { toast(err.message); e.target.checked = !e.target.checked; } };
+$("#quitBtn").onclick = async () => {
+  try { await api("/api/app/quit", {}); }
+  catch (e) { if (!confirm("A video is being made. Quit anyway? It will stop.")) return; await api("/api/app/quit", { force: true }).catch(() => {}); }
+  document.body.innerHTML = '<div class="empty" style="padding-top:120px"><h2>The studio has stopped.</h2><p>Open GRIT Film Studio again to start it.</p></div>';
+};
 $("#saveDefaults").onclick = async () => { await saveSettings({ voice: $("#defVoice").value, aspect: $("#defAspect").value, seconds: +$("#defSeconds").value, library: $("#libDir").value }); toast("Saved."); };
 setInterval(() => { if ($("#library").classList.contains("on") && $("#sheet").hidden) loadLibrary(); }, 5000);
 boot();
