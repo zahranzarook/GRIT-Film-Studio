@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GRIT Film Studio</title>
+<link rel="stylesheet" href="/studio/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="mark">GRIT</span><span class="sub">FILM STUDIO</span></div>
+  <nav>
+    <button data-tab="gallery" class="on">Styles</button>
+    <button data-tab="library">My videos <span id="busyDot" class="dot" hidden></span></button>
+    <button data-tab="settings">Settings</button>
+  </nav>
+  <button id="newBtn" class="cta">+ New video</button>
+</header>
+
+<main>
+  <section id="gallery" class="tab on">
+    <div class="bar">
+      <input id="q" type="search" placeholder="Search styles: paper, map, stick figure, 3D, money…">
+      <div id="groups" class="chips"></div>
+    </div>
+    <div id="setupHint" class="hint" hidden></div>
+    <div id="grid" class="grid"></div>
+  </section>
+
+  <section id="library" class="tab">
+    <div id="lib" class="lib"></div>
+  </section>
+
+  <section id="settings" class="tab">
+    <div class="panel">
+      <h2>Check &amp; set up</h2>
+      <p class="muted">Everything the studio needs on this Mac.</p>
+      <div id="checks" class="checks"></div>
+      <button id="setupBtn" class="btn">Set up / repair the engine</button>
+      <pre id="setupLog" class="log" hidden></pre>
+    </div>
+    <div class="panel">
+      <h2>Claude</h2>
+      <label class="radio"><input type="radio" name="conn" value="subscription"> <b>My Claude plan</b> <span class="muted">uses Claude Code's sign-in; counts toward your plan's limits</span></label>
+      <label class="radio"><input type="radio" name="conn" value="apikey"> <b>API key</b> <span class="muted">paid per video; the key stays in your Mac's Keychain</span></label>
+      <div id="keyRow" class="row" hidden>
+        <input id="keyIn" type="password" placeholder="sk-ant-…" autocomplete="off">
+        <button id="keySave" class="btn">Save key</button>
+        <button id="keyDel" class="btn ghost">Remove key</button>
+      </div>
+      <label>Model
+        <select id="model"><option value="">Claude Code's default</option><option value="opus">Opus (best films)</option><option value="sonnet">Sonnet (faster, cheaper)</option></select>
+      </label>
+    </div>
+    <div class="panel">
+      <h2>Defaults</h2>
+      <label>Voice <select id="defVoice"></select></label>
+      <label>Format <select id="defAspect"><option value="9:16">Vertical 9:16 (Shorts, Reels, TikTok)</option><option value="16:9">Horizontal 16:9 (YouTube)</option></select></label>
+      <label>Length (seconds) <input id="defSeconds" type="number" min="15" max="600" step="5"></label>
+      <label>Videos folder <input id="libDir" type="text"></label>
+      <button id="saveDefaults" class="btn">Save</button>
+    </div>
+  </section>
+</main>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-card">
+    <button class="x" data-close>×</button>
+    <div id="sheetBody"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="/studio/app.js"></script>
+</body>
+</html>
