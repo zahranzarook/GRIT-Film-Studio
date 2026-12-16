@@ -274,7 +274,7 @@ async function loadSettings() {
   $("#defVoice").innerHTML = S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("");
   $("#defAspect").value = s.aspect; $("#defSeconds").value = s.seconds; $("#libDir").value = s.library;
   const a = await api("/api/app");
-  $("#loginRow").hidden = !a.mac; $("#atLogin").checked = a.openAtLogin;
+  $("#loginRow").hidden = !a.mac; $("#atLogin").checked = a.openAtLogin; $("#appVer").textContent = a.version ? "v" + a.version : "";
 }
 async function saveSettings(extra) { await api("/api/settings", extra); S.settings = (await api("/api/state")).settings; }
 
@@ -299,6 +299,15 @@ document.addEventListener("click", e => {
   else if (t.dataset.p) openProject(t.dataset.p);
 });
 $("#q").addEventListener("input", e => { S.q = e.target.value; renderGallery(); });
+// theme: dark (matte) or light, like grittech.io
+function setSkin(k) { document.documentElement.dataset.skin = k; try { localStorage.setItem("grit-skin", k); } catch (e) {} $$(".skin button").forEach(b => b.classList.toggle("on", b.dataset.skin === k)); }
+$$(".skin button").forEach(b => b.onclick = () => setSkin(b.dataset.skin));
+setSkin(document.documentElement.dataset.skin || "dark");
+// GRIT links open in your normal browser (the studio window has no tabs)
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[data-ext], .connect a[target=_blank], .note a"); if (!a) return;
+  e.preventDefault(); api("/api/open", { url: a.href }).catch(() => window.open(a.href, "_blank"));
+});
 $("#newBtn").onclick = () => newVideo();
 $("#installBtn").onclick = async () => { await api("/api/setup", {}); S._wasRunning = true; loadStart(true); };
 $("#setupBtn").onclick = async () => { await api("/api/setup", {}); tab("start"); };

@@ -4,17 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>GRIT Film Studio</title>
+<script>try { document.documentElement.dataset.skin = localStorage.getItem("grit-skin") || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"); } catch (e) { document.documentElement.dataset.skin = "dark"; }</script>
 <link rel="stylesheet" href="/studio/app.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand"><span class="mark">GRIT</span><span class="sub">FILM STUDIO</span></div>
+  <a class="brand" href="https://grittech.io/" data-ext title="GRIT Technologies"><svg class="logo" viewBox="0 0 1483 399" role="img" aria-label="GRIT"><path fill="currentColor" fill-rule="evenodd" d="M1069 0 L1120 61 L1246 62 L1246 399 L1306 399 L1306 63 L1432 61 L1483 0Z M962 0 L961 399 L1022 399 L1023 0Z M481 0 L619 121 L591 61 L829 62 L525 248 L525 399 L586 354 L586 283 L665 234 L819 399 L901 399 L720 203 L891 96 L890 0Z M439 0 L382 0 L0 209 L350 399 L439 399 L438 176 L318 176 L260 208 L315 237 L378 238 L377 343 L127 208 L377 73 L379 114 L439 61Z"/></svg><span class="sub">FILM STUDIO</span></a>
   <nav>
     <button data-tab="gallery" class="on">Styles</button>
     <button data-tab="library">My videos <span id="busyDot" class="dot" hidden></span></button>
     <button data-tab="usage">Usage</button>
     <button data-tab="settings">Settings</button>
   </nav>
+  <div class="skin" role="group" aria-label="Theme"><button data-skin="dark">Dark</button><button data-skin="light">Light</button></div>
   <button id="newBtn" class="cta">+ New video</button>
 </header>
 
@@ -77,12 +79,31 @@
       <div class="row"><button id="quitBtn" class="btn ghost">Quit the studio</button></div>
     </div>
     <div class="panel">
+      <div class="about"><svg class="logo" viewBox="0 0 1483 399" role="img" aria-label="GRIT"><path fill="currentColor" fill-rule="evenodd" d="M1069 0 L1120 61 L1246 62 L1246 399 L1306 399 L1306 63 L1432 61 L1483 0Z M962 0 L961 399 L1022 399 L1023 0Z M481 0 L619 121 L591 61 L829 62 L525 248 L525 399 L586 354 L586 283 L665 234 L819 399 L901 399 L720 203 L891 96 L890 0Z M439 0 L382 0 L0 209 L350 399 L439 399 L438 176 L318 176 L260 208 L315 237 L378 238 L377 343 L127 208 L377 73 L379 114 L439 61Z"/></svg><div><b>GRIT Film Studio</b> <span class="muted" id="appVer"></span><br><span class="muted">Developed by GRIT Technologies FZE LLC, UAE. Styles and rendering from the open-source explainer-video engine (MIT).</span></div></div>
+      <div class="promo">
+        <a href="https://grittech.io/#tools" data-ext><b>Browse more GRIT tools</b><span>GRIT AI Office, Grit Prompter, Grit Studio and more.</span></a>
+        <a href="https://grittech.io/market/" data-ext><b>GRIT Market</b><span>Website themes, UI elements, 3D assets and AI skills.</span></a>
+        <a href="https://grittech.io/services/ads-video/" data-ext><b>Need it done for you?</b><span>GRIT makes ads and explainer videos for brands.</span></a>
+      </div>
+      <div class="row"><a href="https://grittech.io/" data-ext>grittech.io</a></div>
+    </div>
+    <div class="panel">
       <h2>Installed tools</h2>
       <div id="checks" class="checks"></div>
       <button id="setupBtn" class="btn ghost">Repair / install again</button>
     </div>
   </section>
 </main>
+
+<footer class="foot">
+  <div class="by"><svg class="logo" viewBox="0 0 1483 399" role="img" aria-label="GRIT"><path fill="currentColor" fill-rule="evenodd" d="M1069 0 L1120 61 L1246 62 L1246 399 L1306 399 L1306 63 L1432 61 L1483 0Z M962 0 L961 399 L1022 399 L1023 0Z M481 0 L619 121 L591 61 L829 62 L525 248 L525 399 L586 354 L586 283 L665 234 L819 399 L901 399 L720 203 L891 96 L890 0Z M439 0 L382 0 L0 209 L350 399 L439 399 L438 176 L318 176 L260 208 L315 237 L378 238 L377 343 L127 208 L377 73 L379 114 L439 61Z"/></svg><span>Film Studio is developed by <a href="https://grittech.io/" data-ext style="font:inherit;text-transform:none;letter-spacing:0;color:var(--ink)">GRIT Technologies</a></span></div>
+  <nav>
+    <a href="https://grittech.io/#tools" data-ext>More GRIT tools</a>
+    <a href="https://grittech.io/market/" data-ext>Market</a>
+    <a href="https://grittech.io/services/ads-video/" data-ext>Videos made for you</a>
+    <a href="https://grittech.io/#contact" data-ext>Contact</a>
+  </nav>
+</footer>
 
 <div id="sheet" class="sheet" hidden>
   <div class="sheet-card">

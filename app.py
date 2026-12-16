@@ -23,6 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
+APP_VERSION = "1.2.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -903,7 +904,10 @@ def run_job(job):
             save_project(p)
     proc.wait()
     result = acc.final() if (acc.result is not None or acc.turns or acc.text or acc.error or acc.session) else {}
-    err = (proc.stderr.read() or "").strip()[-600:]
+    err = "\n".join(l for l in (proc.stderr.read() or "").splitlines()
+                    if l.strip() and not l.startswith("Reading additional input from stdin")).strip()[-600:]
+    if "Not logged in" in err and ai == "codex":
+        err = "ChatGPT isn't signed in. Open Settings › AI and sign in with ChatGPT."
     if job.get("cancelled"):
         finish(job, p, False, "Stopped.")
         return
@@ -1088,7 +1092,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/ai/models":
             return self.send(200, {"models": oc_models(), "current": settings().get("ocModel")})
         if path == "/api/app":
-            return self.send(200, {"mac": IS_MAC, "openAtLogin": os.path.exists(LOGIN_ITEM)})
+            return self.send(200, {"mac": IS_MAC, "openAtLogin": os.path.exists(LOGIN_ITEM), "version": APP_VERSION})
         if path == "/api/projects":
             out = []
             for p in projects():
@@ -1211,6 +1215,18 @@ class H(BaseHTTPRequestHandler):
                     run_ok([which("codex"), "logout"])
             elif which("claude"):
                 run_ok([which("claude"), "auth", "logout"])
+            return self.send(200, {"ok": True})
+        if path == "/api/open":  # links open in the normal browser; only these sites
+            url = b.get("url") or ""
+            host = urlparse(url).hostname or ""
+            allowed = ("grittech.io", "claude.ai", "anthropic.com", "claude.com", "openai.com", "chatgpt.com",
+                       "aistudio.google.com", "openrouter.ai", "opencode.ai", "github.com")
+            if not url.startswith("https://") or not any(host == h or host.endswith("." + h) for h in allowed):
+                return self.send(400, {"error": "That link isn't allowed."})
+            if IS_MAC:
+                subprocess.Popen(["open", url])
+            else:
+                webbrowser.open(url)
             return self.send(200, {"ok": True})
         if path == "/api/app/login-item":
             try:

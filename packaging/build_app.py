@@ -13,7 +13,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(ROOT, "dist")
 NAME = "GRIT Film Studio"
-VERSION = open(os.path.join(ROOT, "VERSION")).read().strip()
+import re
+VERSION = re.search(r'APP_VERSION = "([^"]+)"', open(os.path.join(ROOT, "app.py")).read()).group(1)
 
 PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
