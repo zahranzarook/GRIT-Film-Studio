@@ -9,6 +9,19 @@ mkdir -p "$DATA"
 LOG="$DATA/launcher.log"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null
 
+# One launch at a time: extra clicks while it's starting are ignored (a stale lock older than 2 minutes is cleared).
+LOCK="$DATA/.launching"
+if ! mkdir "$LOCK" 2>/dev/null; then
+  if [ -z "$(find "$LOCK" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then exit 0; fi
+  rmdir "$LOCK" 2>/dev/null; mkdir "$LOCK" 2>/dev/null
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+
+# Something visible right away, while the studio starts in the background.
+if ! curl -s -m 1 "http://127.0.0.1:${FILM_STUDIO_PORT:-8795}/api/ping" | grep -q grit-film-studio; then
+  osascript -e 'display notification "Opening… this takes a few seconds." with title "GRIT Film Studio"' >/dev/null 2>&1 &
+fi
+
 ok() { "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; }
 
 PY=""
@@ -35,4 +48,4 @@ if [ -z "$PY" ]; then
 fi
 
 echo "$(date) starting with $PY" >>"$LOG"
-exec "$PY" "$SRC/app.py" --launch >>"$LOG" 2>&1
+"$PY" "$SRC/app.py" --launch >>"$LOG" 2>&1

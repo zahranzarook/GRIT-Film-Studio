@@ -199,3 +199,4 @@ table.use td { padding: 9px 8px; border-bottom: 1px solid var(--line); } table.u
 .promo a { display: block; text-decoration: none; color: var(--ink); background: var(--lo); border: 1px solid var(--rim); box-shadow: var(--well-sm); border-radius: 14px; padding: 14px; transition: border-color .2s; }
 .promo a:hover { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .promo b { display: block; margin-bottom: 4px; } .promo span { color: var(--sub); font-size: 13px; }
+.grid > .empty { grid-column: 1 / -1; }

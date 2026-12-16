@@ -28,7 +28,8 @@ function renderGallery() {
       <img loading="lazy" src="/docs/cards/${s.id}.webp" alt="">
       <div class="meta"><div class="grp">${esc(s.groupName)}</div><h3>${esc(s.name)}</h3><p>${esc(s.bestFor.slice(0, 3).join(" · ") || s.tagline)}</p>
       <div class="sw">${s.palette.map(c => `<i style="background:${c}"></i>`).join("")}</div></div>
-    </div>`).join("") || `<div class="empty">No styles match "${esc(S.q)}".</div>`;
+    </div>`).join("") || (S.styles.length ? `<div class="empty">No styles match "${esc(S.q)}".</div>`
+      : `<div class="empty">The 132 video styles aren't installed yet.<div class="row" style="justify-content:center"><button class="btn" onclick="tab('start')">Install the styles</button></div></div>`);
 }
 function styleSheet(id) {
   const s = S.styles.find(x => x.id === id);
@@ -195,7 +196,8 @@ async function renderConnect() {
   boxes.forEach(b => { if (b._html !== html) { const keep = {}; $$("input", b).forEach(i => { if (i.value) keep[i.className] = i.value; }); const open = b.querySelector("details")?.open;
     b.innerHTML = html; b._html = html; $$("input", b).forEach(i => { if (keep[i.className]) i.value = keep[i.className]; }); if (open && b.querySelector("details")) b.querySelector("details").open = true; } });
   clearTimeout(connPoll);
-  if (c.loginRunning || cur.installing || (!c.ok && $("#start").classList.contains("on"))) connPoll = setTimeout(() => { renderConnect(); if ($("#start").classList.contains("on")) loadStart(true); }, 2000);
+  // only watch while something is actually happening (a sign-in or an install): idle checks start heavy programs
+  if (c.loginRunning || cur.installing) connPoll = setTimeout(() => { renderConnect(); if ($("#start").classList.contains("on")) loadStart(true); }, 3000);
   return c;
 }
 document.addEventListener("change", async e => {
@@ -237,7 +239,7 @@ async function loadStart(quiet) {
   $("#stepConnect").classList.toggle("done", conn.ok);
   $("#startGo").disabled = !(installed && conn.ok);
   if (!quiet) renderConnect();
-  if (r.setup.running) setTimeout(() => loadStart(true), 1500);
+  if (r.setup.running) setTimeout(() => loadStart(true), 2500);
   else if (S._wasRunning) { S._wasRunning = false; renderConnect(); }
   if (r.setup.running) S._wasRunning = true;
   return { installed, connected: conn.ok };
@@ -282,6 +284,7 @@ async function saveSettings(extra) { await api("/api/settings", extra); S.settin
 async function boot() {
   const st = await api("/api/state");
   Object.assign(S, { settings: st.settings, voices: st.voices, groups: st.groups });
+  if (!st.engine) tab("start"); // styles not installed yet: show Install right away
   S.styles = await api("/api/styles");
   renderGallery();
   loadLibrary();

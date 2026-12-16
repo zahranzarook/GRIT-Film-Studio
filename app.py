@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -246,15 +246,45 @@ def untar(archive, dest, strip=1):
     os.replace(tmp, dest)
 
 
+CACHE = {}
+
+
+def cached(key, ttl, fn):
+    """Checks that start programs (node, python, claude…) are slow and heavy: run each at most once per ttl seconds."""
+    hit = CACHE.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    CACHE[key] = (time.time(), val)
+    return val
+
+
+def bust():
+    CACHE.clear()
+
+
+def apple_silicon():
+    if not IS_MAC:
+        return False
+    r = subprocess.run(["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True)
+    return r.stdout.strip() == "1"
+
+
 def node_ok():
+    """Node 18+ built for this computer. An Intel Node on an Apple-silicon Mac runs through Rosetta and makes everything
+    it installs (OpenCode, Codex…) Intel too, which is very slow, so the app installs its own instead."""
     node = which("node")
     if not node:
         return False, ""
-    ok, ver = run_ok([node, "--version"])
+    ok, out = run_ok([node, "-p", "process.version + ' ' + process.arch"])
     try:
-        return ok and int(ver.lstrip("v").split(".")[0]) >= 18, ver
+        ver, arch = out.split()[:2]
+        good = ok and int(ver.lstrip("v").split(".")[0]) >= 18
+        if good and apple_silicon() and arch != "arm64":
+            return False, out
+        return good, out
     except ValueError:
-        return False, ver
+        return False, out
 
 
 def npm_cmd():
@@ -278,10 +308,14 @@ def py_wrapper():
 
 
 def py_ok():
-    return run_ok([py_wrapper(), "-c", "import numpy, scipy, edge_tts"])[0]
+    return cached("py", 600, lambda: run_ok([py_wrapper(), "-c", "import numpy, scipy, edge_tts"], timeout=60)[0])
 
 
 def claude_status():
+    return cached("claude-auth", 3 if LOGIN.get("running") else 60, _claude_status)
+
+
+def _claude_status():
     claude = which("claude")
     if not claude:
         return {"installed": False, "loggedIn": False}
@@ -299,6 +333,10 @@ STEPS = [("node", "Node.js"), ("ffmpeg", "ffmpeg (video tools)"), ("engine", "Vi
 
 
 def step_ok(sid):
+    return cached("step:" + sid, 600, lambda: _step_ok(sid))
+
+
+def _step_ok(sid):
     if sid == "node":
         return node_ok()[0]
     if sid == "ffmpeg":
@@ -320,6 +358,7 @@ SETUP = {"running": False, "steps": {}, "error": "", "done": False}
 def setup_all():
     SETUP.update(running=True, error="", done=False, steps={k: "checking" for k, _ in STEPS})
     os.makedirs(TOOLS, exist_ok=True)
+    bust()
     for sid, _ in STEPS:
         if step_ok(sid):
             SETUP["steps"][sid] = "done"
@@ -327,6 +366,7 @@ def setup_all():
         SETUP["steps"][sid] = "installing"
         try:
             INSTALL[sid]()
+            bust()
             if not step_ok(sid):
                 raise RuntimeError("installed, but it doesn't start")
             SETUP["steps"][sid] = "done"
@@ -340,6 +380,7 @@ def setup_all():
             break
     global _STYLES
     _STYLES = None
+    bust()
     SETUP.update(running=False, done=True)
 
 
@@ -358,6 +399,13 @@ def install_node():
         untar(os.path.join(TOOLS, "npm.tgz"), os.path.join(TOOLS, "npm"))
         os.remove(os.path.join(TOOLS, "npm.tgz"))
         npm = os.path.join(TOOLS, "npm", "bin")
+    import glob
+    if apple_silicon() and glob.glob(os.path.join(PKGS, "node_modules", "*darwin-x64*")) + glob.glob(os.path.join(PKGS, "node_modules", "@*", "*darwin-x64*")):
+        shutil.rmtree(PKGS, ignore_errors=True)  # Intel builds from an Intel Node: reinstalled natively on demand
+        for name in ("claude", "codex", "opencode", "ffmpeg", "ffprobe"):
+            lnk = os.path.join(BIN, name)
+            if os.path.islink(lnk) and os.path.realpath(lnk).startswith(os.path.realpath(PKGS)):
+                os.remove(lnk)
     for name in ("npm", "npx"):
         w = os.path.join(BIN, name)
         with open(w, "w") as f:
@@ -434,6 +482,7 @@ def install_ai(ai):
         npm_install([pkg])
         link(os.path.join(PKGS, "node_modules", ".bin", binname), binname)
         AI_SETUP.pop(ai, None)
+        bust()
     except subprocess.CalledProcessError as e:
         AI_SETUP[ai] = "failed: " + ((e.stderr or "") if isinstance(e.stderr, str) else str(e)).strip()[-300:]
     except Exception as e:  # noqa: BLE001
@@ -441,6 +490,10 @@ def install_ai(ai):
 
 
 def codex_status():
+    return cached("codex-auth", 3 if LOGIN.get("running") else 60, _codex_status)
+
+
+def _codex_status():
     codex = which("codex")
     if not codex:
         return {"installed": False, "loggedIn": False}
@@ -461,6 +514,10 @@ def oc_config():
 
 
 def oc_models():
+    return cached("oc-models", 900, _oc_models)
+
+
+def _oc_models():
     oc = which("opencode")
     if not oc:
         return []
@@ -1074,7 +1131,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"items": check(), "setup": {"running": SETUP["running"], "done": SETUP["done"], "error": SETUP["error"],
                                    "steps": [{"id": k, "name": n, "state": SETUP["steps"].get(k) or ("done" if step_ok(k) else "todo")} for k, n in STEPS]}})
         if path == "/api/ping":
-            return self.send(200, {"app": "grit-film-studio"})
+            return self.send(200, {"app": "grit-film-studio", "version": APP_VERSION})
         if path == "/api/connect":
             c = connection()
             c.update(loginRunning=LOGIN["running"], loginUrl=LOGIN["url"], loginError=LOGIN["error"])
@@ -1127,6 +1184,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local_only():
             return
+        if self.path.startswith(("/api/key", "/api/freekey", "/api/connect", "/api/ai/")):
+            bust()
         path = urlparse(self.path).path
         b = self.body()
         if path == "/api/settings":
@@ -1146,7 +1205,7 @@ class H(BaseHTTPRequestHandler):
             s["ai"] = ai
             save_json(SETTINGS_FILE, s)
             if ai in AI_PKG and not which(AI_PKG[ai][1]) and AI_SETUP.get(ai) != "installing":
-                if not npm_cmd():
+                if not step_ok("node") or not npm_cmd():
                     return self.send(400, {"error": "Press Install first (it sets up Node.js, which this needs)."})
                 threading.Thread(target=install_ai, args=(ai,), daemon=True).start()
             return self.send(200, {"ok": True})
@@ -1317,13 +1376,33 @@ def set_login_item(on):
                 % (args, os.path.join(HOME, "server.log"), os.path.join(HOME, "server.log")))
 
 
-def server_up():
+def ping():
     import urllib.request
     try:
         with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % PORT, timeout=1.5) as r:
-            return b"grit-film-studio" in r.read()
+            d = json.loads(r.read() or b"{}")
+            return d if d.get("app") == "grit-film-studio" else None
     except Exception:  # noqa: BLE001
-        return False
+        return None
+
+
+def server_up():
+    return ping() is not None
+
+
+def stop_old():
+    """An older version still running (from before an update): ask it to quit, so the new one starts."""
+    import urllib.request
+    try:
+        req = urllib.request.Request("http://127.0.0.1:%d/api/app/quit" % PORT, data=b'{"force": true}',
+                                     headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:%d" % PORT})
+        urllib.request.urlopen(req, timeout=3).read()
+    except Exception:  # noqa: BLE001
+        pass
+    for _ in range(40):
+        time.sleep(0.25)
+        if not server_up():
+            return
 
 
 def open_window(url):
@@ -1341,6 +1420,9 @@ def launch():
     """What the app icon runs: start the studio in the background if it isn't running, then open its window.
     Closing the window leaves it running, so videos keep being made."""
     url = "http://127.0.0.1:%d/" % PORT
+    running = ping()
+    if running and running.get("version") != APP_VERSION:
+        stop_old()
     if not server_up():
         os.makedirs(HOME, exist_ok=True)
         log = open(os.path.join(HOME, "server.log"), "a")
