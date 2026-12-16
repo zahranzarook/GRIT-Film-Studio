@@ -195,7 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.mainMenu = main
     }
 
-    @objc func reload() { started ? web.load(URLRequest(url: home)) : startStudio() }
+    @objc func reload() { if started { _ = web.load(URLRequest(url: home)) } else { startStudio() } }
     @objc func showWindow() { window.makeKeyAndOrderFront(nil) }
     @objc func visitSite() { NSWorkspace.shared.open(URL(string: "https://grittech.io/")!) }
 }
