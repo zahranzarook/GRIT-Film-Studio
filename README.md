@@ -25,6 +25,8 @@ The styles and rendering come from the open-source [explainer-video](https://git
 
 ## For developers
 
+- The Mac app is a native window (`native/main.swift`, AppKit + Apple's WebKit) around the studio, which runs as a local Python server from `~/.grit-film-studio/app/<version>`. GitHub Actions builds it on a Mac (`.github/workflows/build.yml`): run it from the Actions tab, or push a tag like `v1.3.0` to publish a release.
+
 - `python3 app.py` runs it from source (opens http://127.0.0.1:8795). `python3 packaging/build_app.py` builds `dist/GRIT Film Studio.app` and a zip.
 - Standard library only, Python 3.9+. The app finds a Python 3.9+ on the Mac, or downloads a private one the first time.
 - `tests/fake_claude.py` stands in for `claude` (including `auth status`) so the whole flow can be tested without using Claude:

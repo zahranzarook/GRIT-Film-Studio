@@ -1,0 +1,64 @@
+# Builds the native Mac app on a GitHub Mac runner.
+# Runs only when asked (Actions tab › Run workflow) or for a version tag (v1.3.0…), so it doesn't use build minutes on every push.
+name: Build Mac app
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Compile the native window (Apple silicon + Intel)
+        run: |
+          mkdir -p build
+          swiftc -O -target arm64-apple-macos11 native/main.swift -o build/arm64
+          swiftc -O -target x86_64-apple-macos11 native/main.swift -o build/x64
+          lipo -create build/arm64 build/x64 -output build/GRITFilmStudio
+          lipo -info build/GRITFilmStudio
+
+      - name: Build GRIT Film Studio.app
+        run: |
+          python -m pip install --quiet pillow
+          NATIVE_BIN=build/GRITFilmStudio NO_ZIP=1 python packaging/build_app.py
+          # Ad-hoc signature: Apple-silicon Macs only run signed code. A Developer ID signature comes later.
+          codesign --force --deep --sign - "dist/GRIT Film Studio.app"
+          codesign --verify --deep --strict "dist/GRIT Film Studio.app"
+          VER=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('app.py').read()).group(1))")
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          cd dist && ditto -c -k --keepParent "GRIT Film Studio.app" "GRIT-Film-Studio-mac-$VER.zip"
+
+      - name: Smoke test (the window starts and the studio answers)
+        run: |
+          open "dist/GRIT Film Studio.app"
+          for i in $(seq 1 120); do
+            if curl -s -m 1 http://127.0.0.1:8795/api/ping | grep -q grit-film-studio; then echo "studio is up"; break; fi
+            sleep 1
+          done
+          curl -s http://127.0.0.1:8795/api/ping
+          pgrep -fl "GRIT Film Studio" || (echo "the app isn't running"; exit 1)
+          tail -20 ~/.grit-film-studio/launcher.log || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GRIT-Film-Studio-mac
+          path: dist/*.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.zip --title "GRIT Film Studio $VER" \
+            --notes "Free Mac app from GRIT Technologies (grittech.io). Not yet signed with a Developer ID: the first time, allow it in System Settings › Privacy & Security › Open Anyway."

@@ -28,8 +28,9 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleShortVersionString</key><string>{version}</string>
   <key>CFBundleVersion</key><string>{version}</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSHumanReadableCopyright</key><string>GRIT Technologies FZE LLC</string>
+{uielement}  <key>NSHumanReadableCopyright</key><string>GRIT Technologies FZE LLC · grittech.io</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 """
 
@@ -60,16 +61,24 @@ def build():
     res = os.path.join(contents, "Resources")
     studio = os.path.join(res, "studio")
     os.makedirs(studio)
+    # NATIVE_BIN: the compiled native window (native/main.swift, built on a Mac by CI). Without it (e.g. on Linux)
+    # the app falls back to the shell launcher that opens the studio in a Chrome app window.
+    native = os.environ.get("NATIVE_BIN")
     with open(os.path.join(contents, "Info.plist"), "w") as f:
-        f.write(PLIST.format(name=NAME, version=VERSION))
+        f.write(PLIST.format(name=NAME, version=VERSION, uielement="" if native else "  <key>LSUIElement</key><true/>\n"))
     exe = os.path.join(contents, "MacOS", NAME)
-    shutil.copy2(os.path.join(ROOT, "packaging", "launcher.sh"), exe)
+    shutil.copy2(native or os.path.join(ROOT, "packaging", "launcher.sh"), exe)
     os.chmod(exe, 0o755)
+    if native:
+        shutil.copy2(os.path.join(ROOT, "packaging", "start.sh"), os.path.join(contents, "Resources", "start.sh"))
     shutil.copy2(os.path.join(ROOT, "app.py"), studio)
     shutil.copytree(os.path.join(ROOT, "ui"), os.path.join(studio, "ui"))
     shutil.copy2(os.path.join(ROOT, "README.md"), studio)
     icon(os.path.join(res, "AppIcon.icns"))
 
+    if os.environ.get("NO_ZIP"):
+        print(app)
+        return
     out = os.path.join(DIST, "GRIT-Film-Studio-mac-%s.zip" % VERSION)
     if os.path.exists(out):
         os.remove(out)

@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1416,8 +1416,28 @@ def open_window(url):
         webbrowser.open(url)
 
 
-def launch():
-    """What the app icon runs: start the studio in the background if it isn't running, then open its window.
+def app_copy():
+    """Run the studio from its own folder (~/.grit-film-studio/app/<version>), not from inside the .app: a running
+    studio then never keeps the app's files busy, so the app can be replaced or updated at any time (macOS error -47)."""
+    root = os.path.join(HOME, "app")
+    if os.path.realpath(APP_DIR).startswith(os.path.realpath(root) + os.sep):
+        return APP_DIR
+    dst = os.path.join(root, APP_VERSION)
+    if not os.path.exists(os.path.join(dst, "app.py")):
+        tmp = dst + ".part"
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(APP_DIR, tmp, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        shutil.rmtree(dst, ignore_errors=True)
+        os.replace(tmp, dst)
+    for old in os.listdir(root):  # earlier versions' copies (code only; videos and settings live elsewhere)
+        if old != APP_VERSION and not old.endswith(".part"):
+            shutil.rmtree(os.path.join(root, old), ignore_errors=True)
+    return dst
+
+
+def launch(window=True):
+    """Start the studio in the background if it isn't running (replacing an older version), then open its window.
+    The native Mac app calls this with window=False and shows the studio itself.
     Closing the window leaves it running, so videos keep being made."""
     url = "http://127.0.0.1:%d/" % PORT
     running = ping()
@@ -1426,18 +1446,22 @@ def launch():
     if not server_up():
         os.makedirs(HOME, exist_ok=True)
         log = open(os.path.join(HOME, "server.log"), "a")
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--no-browser"], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                         start_new_session=True, cwd=APP_DIR)
+        src = app_copy()
+        subprocess.Popen([sys.executable, os.path.join(src, "app.py"), "--no-browser"], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                         start_new_session=True, cwd=src)
         for _ in range(60):
             time.sleep(0.25)
             if server_up():
                 break
-    open_window(url)
+    if window:
+        open_window(url)
 
 
 def main():
     if "--launch" in sys.argv:
         return launch()
+    if "--start" in sys.argv:
+        return launch(window=False)
     os.makedirs(HOME, exist_ok=True)
     os.makedirs(settings()["library"], exist_ok=True)
     for p in projects():  # a restart stops any job that was running
