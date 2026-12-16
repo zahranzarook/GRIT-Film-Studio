@@ -38,6 +38,7 @@ jobs:
           VER=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('app.py').read()).group(1))")
           echo "VER=$VER" >> "$GITHUB_ENV"
           cd dist && ditto -c -k --keepParent "GRIT Film Studio.app" "GRIT-Film-Studio-mac-$VER.zip"
+          cp "GRIT-Film-Studio-mac-$VER.zip" GRIT-Film-Studio-mac.zip   # fixed name: .../releases/latest/download/GRIT-Film-Studio-mac.zip
 
       - name: Smoke test (the window starts and the studio answers)
         run: |
