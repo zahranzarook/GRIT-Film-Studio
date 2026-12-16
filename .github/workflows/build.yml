@@ -4,6 +4,11 @@ name: Build Mac app
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish a GitHub release (v<version>) with the app'
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -57,9 +62,10 @@ jobs:
           path: dist/*.zip
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.zip --title "GRIT Film Studio $VER" \
+          TAG="${GITHUB_REF_NAME}"; case "$TAG" in v*) ;; *) TAG="v$VER";; esac
+          gh release create "$TAG" dist/*.zip --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" \
             --notes "Free Mac app from GRIT Technologies (grittech.io). Not yet signed with a Developer ID: the first time, allow it in System Settings › Privacy & Security › Open Anyway."
