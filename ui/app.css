@@ -86,3 +86,8 @@ table.use { width: 100%; border-collapse: collapse; font-size: 13px; } table.use
 table.use td { padding: 8px; border-bottom: 1px solid #1A1F1B; } table.use td.n { text-align: right; font-variant-numeric: tabular-nums; } table.use th.n { text-align: right; }
 .note { background: var(--raise); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 16px; font-size: 14px; }
 a { color: var(--lime); }
+.ais { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; } @media (max-width: 800px) { .ais { grid-template-columns: 1fr; } }
+.ai { text-align: left; background: #0C0E0D; border: 1px solid var(--line); border-radius: 14px; padding: 14px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; color: var(--text); }
+.ai.on { border-color: var(--lime); box-shadow: 0 0 0 1px var(--lime) inset; } .aname { font-weight: 800; }
+.abadge { align-self: flex-start; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--raise); color: var(--muted); } .abadge.rec { background: var(--lime); color: #101211; font-weight: 700; }
+.aline { font-size: 12.5px; color: var(--muted); line-height: 1.4; } .morekeys { margin-top: 12px; } .morekeys summary { cursor: pointer; color: var(--lime); }

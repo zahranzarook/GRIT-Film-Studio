@@ -9,16 +9,18 @@ The styles and rendering come from the open-source [explainer-video](https://git
 1. Unzip and drag **GRIT Film Studio** into Applications. Open it.
    - Until the app is signed with an Apple Developer ID, macOS will block it the first time: open **System Settings → Privacy & Security** and click **Open Anyway** (once).
 2. **Install**: one button. The app downloads what it needs into its own folder (`~/.grit-film-studio`): Node.js, ffmpeg, the video engine, a browser for rendering (skipped if you have Chrome), voice tools and Claude Code. No Terminal, no Homebrew, no admin password.
-3. **Connect Claude**, either:
-   - **Sign in with Claude**: uses your Claude Pro or Max plan (no extra bill; counts toward your plan's limits), or
-   - **API key** from the Claude Console: paid per video. The key is checked, then kept in your Mac's Keychain, never in a file.
+3. **Connect an AI**, the one that writes and checks each film:
+   - **Claude** (recommended, best films): **Sign in with Claude** to use your Pro or Max plan, or paste an **API key** from the Claude Console (kept in your Mac's Keychain). Claude's free plan doesn't include Claude Code, so it can't be used here.
+   - **ChatGPT (Codex)**: sign in with a ChatGPT account. Free accounts work, with small limits, so a long film may stop partway.
+   - **OpenCode free models**: no account. Pick a free model; the list changes often and quality varies. Free models may use your prompts for training. Optionally add a free **Google AI Studio** (Gemini) or **OpenRouter** key for more models (also kept in the Keychain).
+   The ChatGPT and OpenCode tools are installed when you first pick them.
 
 ## Using it
 
 - **Styles**: browse, search, open any style for a live demo, then **Use this style**.
 - **New video**: title, script or topic, notes, vertical or horizontal, voice, length. A film usually takes 10–30 minutes.
 - **My videos**: watch progress, play the film, ask for changes (every version is kept), Show in Finder. Films are saved to `~/Movies/GRIT Film Studio/`.
-- **Usage**: what Claude used for every run, plus today, this month and all-time totals: tokens, Claude time and cost. On an API key the cost is what you're charged; on a Claude plan it's what the same work would cost on the API (your plan's own limits are at claude.ai → Settings → Usage).
+- **Usage**: what the AI used for every run, plus today, this month and all-time totals: tokens, Claude time and cost. On an API key the cost is what you're charged; on a Claude plan it's what the same work would cost on the API (your plan's own limits are at claude.ai → Settings → Usage).
 - **Keeps running**: closing the window doesn't stop it. Videos keep being made in the background; open the app again to see them. Settings has **Start when I log in** and **Quit the studio**.
 
 ## For developers

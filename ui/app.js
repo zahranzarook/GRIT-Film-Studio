@@ -149,39 +149,72 @@ function follow(jobId, pid) {
   tick();
 }
 
-// ---------------- connect Claude (welcome screen and Settings share this)
+// ---------------- connect an AI (welcome screen and Settings share this)
 let connPoll = null;
 async function renderConnect() {
   const boxes = $$(".connect").filter(b => b.offsetParent !== null);
   if (!boxes.length) return;
-  const c = await api("/api/connect");
-  const showChoices = !c.ok || S.switching;
-  const html = !showChoices ? `
+  const [ais, c] = await Promise.all([api("/api/ais"), api("/api/connect")]);
+  const cur = ais.find(a => a.selected) || ais[0];
+  let models = null;
+  if (cur.id === "opencode" && cur.installed) models = await api("/api/ai/models").catch(() => ({ models: [], current: "" }));
+  const picker = `<div class="ais">${ais.map(a => `<button class="ai ${a.selected ? "on" : ""}" data-act="pick" data-ai="${a.id}">
+      <span class="aname">${esc(a.name)}</span><span class="abadge ${a.id === "claude" ? "rec" : ""}">${esc(a.badge)}</span>
+      <span class="aline">${esc(a.line)}</span></button>`).join("")}</div>`;
+  const signIn = (who, act) => c.loginRunning ? `<p>Finish signing in in your browser.${c.loginUrl ? ` <a href="${esc(c.loginUrl)}" target="_blank" rel="noopener">Open the sign-in page</a>` : ""}</p>
+      <label>If it shows you a code, paste it here <div class="row" style="margin-top:6px"><input type="text" class="codeIn" placeholder="Code"><button class="btn" data-act="code">Send</button></div></label>`
+    : `<button class="btn" data-act="${act}" ${c.installed === false ? "disabled title='Install first'" : ""}>Sign in with ${who}</button>`;
+  let body = "";
+  if (cur.installing) body = `<div class="linked"><span class="muted">Installing ${esc(cur.name)}… (about a minute)</span></div>`;
+  else if (cur.problem) body = `<p class="bad">Couldn't install ${esc(cur.name)}: ${esc(cur.problem)}</p><button class="btn" data-act="pick" data-ai="${cur.id}">Try again</button>`;
+  else if (cur.id === "claude") body = (c.ok && !S.switching) ? `
     <div class="linked"><div><b class="ok">✓ ${c.mode === "apikey" ? "API key" : "Claude plan"}</b> <span class="muted">${esc(c.detail)}</span></div>
       <div class="row" style="margin:0"><button class="btn ghost" data-act="switch">Change</button>${c.mode === "apikey" ? `<button class="btn ghost" data-act="delkey">Remove key</button>` : `<button class="btn ghost" data-act="logout">Sign out</button>`}</div></div>` : `
     <div class="choices">
-      <div class="choice"><h3>My Claude plan</h3><p class="muted">Pro or Max. Uses your plan's limits, no extra bill.</p>
-        ${c.loginRunning ? `<p>Finish signing in in your browser.${c.loginUrl ? ` <a href="${esc(c.loginUrl)}" target="_blank" rel="noopener">Open the sign-in page</a>` : ""}</p>
-          <label>If it shows you a code, paste it here <div class="row" style="margin-top:6px"><input type="text" class="codeIn" placeholder="Code"><button class="btn" data-act="code">Send</button></div></label>`
-        : `<button class="btn" data-act="login" ${c.installed === false ? "disabled title='Install first'" : ""}>Sign in with Claude</button>`}</div>
+      <div class="choice"><h3>My Claude plan</h3><p class="muted">Pro or Max. Uses your plan's limits, no extra bill.</p>${signIn("Claude", "login")}</div>
       <div class="choice"><h3>API key</h3><p class="muted">From the Claude Console. Paid per video; kept in your Mac's Keychain.</p>
         <div class="row" style="margin-top:0"><input type="password" class="keyIn" placeholder="sk-ant-…" autocomplete="off"><button class="btn" data-act="key">Save</button></div></div>
-    </div>
-    ${c.ok ? `<div class="row"><button class="btn ghost" data-act="cancel">Cancel</button></div>` : ""}`;
-  boxes.forEach(b => { if (b._html !== html) { const v = b.querySelector(".keyIn")?.value, cv = b.querySelector(".codeIn")?.value; b.innerHTML = html; b._html = html; if (v && b.querySelector(".keyIn")) b.querySelector(".keyIn").value = v; if (cv && b.querySelector(".codeIn")) b.querySelector(".codeIn").value = cv; } });
+    </div>${c.ok ? `<div class="row"><button class="btn ghost" data-act="cancel">Cancel</button></div>` : ""}`;
+  else if (cur.id === "codex") body = c.ok ? `
+    <div class="linked"><div><b class="ok">✓ ChatGPT</b> <span class="muted">${esc(c.detail)}</span></div><button class="btn ghost" data-act="logout">Sign out</button></div>`
+    : `<div class="choice" style="margin-top:12px"><h3>ChatGPT account</h3><p class="muted">Free, Plus or Pro. Free accounts have small limits.</p>${signIn("ChatGPT", "login-codex")}</div>`;
+  else if (cur.id === "opencode") {
+    const list = (models && models.models) || [];
+    body = !cur.installed ? `<div class="linked"><span class="muted">Not installed yet.</span><button class="btn" data-act="pick" data-ai="opencode">Install</button></div>` : `
+    <label>Free model <select class="ocModel">${list.map(m => `<option value="${esc(m.id)}" ${m.id === models.current ? "selected" : ""}>${esc(m.id)}${m.provider === "opencode" ? "" : " · your key"}</option>`).join("") || `<option value="${esc(models.current || "")}">${esc(models.current || "opencode/big-pickle")}</option>`}</select></label>
+    <p class="muted" style="font-size:13px">Free models change often. If one fails or the film looks broken, try another.</p>
+    <details class="morekeys"><summary>Add a free key for more models</summary>
+      <div class="choices">
+        <div class="choice"><h3>Google AI Studio (Gemini)</h3><p class="muted">Free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com</a>. Daily limits apply.</p>
+          ${c.keys && c.keys.gemini ? `<div class="row" style="margin-top:0"><b class="ok">✓ Saved</b><button class="btn ghost" data-act="delfree" data-acct="gemini">Remove</button></div>` : `<div class="row" style="margin-top:0"><input type="password" class="free-gemini" placeholder="AIza…"><button class="btn" data-act="free" data-acct="gemini">Save</button></div>`}</div>
+        <div class="choice"><h3>OpenRouter</h3><p class="muted">Free key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai</a>; only its free models are listed.</p>
+          ${c.keys && c.keys.openrouter ? `<div class="row" style="margin-top:0"><b class="ok">✓ Saved</b><button class="btn ghost" data-act="delfree" data-acct="openrouter">Remove</button></div>` : `<div class="row" style="margin-top:0"><input type="password" class="free-openrouter" placeholder="sk-or-…"><button class="btn" data-act="free" data-acct="openrouter">Save</button></div>`}</div>
+      </div></details>`;
+  }
+  const html = picker + body;
+  boxes.forEach(b => { if (b._html !== html) { const keep = {}; $$("input", b).forEach(i => { if (i.value) keep[i.className] = i.value; }); const open = b.querySelector("details")?.open;
+    b.innerHTML = html; b._html = html; $$("input", b).forEach(i => { if (keep[i.className]) i.value = keep[i.className]; }); if (open && b.querySelector("details")) b.querySelector("details").open = true; } });
   clearTimeout(connPoll);
-  if (c.loginRunning || (!c.ok && $("#start").classList.contains("on"))) connPoll = setTimeout(() => { renderConnect(); if ($("#start").classList.contains("on")) loadStart(true); }, 2000);
+  if (c.loginRunning || cur.installing || (!c.ok && $("#start").classList.contains("on"))) connPoll = setTimeout(() => { renderConnect(); if ($("#start").classList.contains("on")) loadStart(true); }, 2000);
   return c;
 }
+document.addEventListener("change", async e => {
+  if (!e.target.matches(".connect .ocModel")) return;
+  await api("/api/ai/model", { ocModel: e.target.value }); toast("Model set."); renderConnect();
+});
 document.addEventListener("click", async e => {
   const b = e.target.closest(".connect [data-act]"); if (!b) return;
   const box = b.closest(".connect"), act = b.dataset.act;
   try {
-    if (act === "login") { await api("/api/connect/login", {}); toast("A browser window opened. Sign in to Claude there."); S.switching = false; }
+    if (act === "pick") { await api("/api/ai/select", { ai: b.dataset.ai }); S.switching = false; }
+    if (act === "login") { await api("/api/connect/login", { ai: "claude" }); toast("A browser window opened. Sign in to Claude there."); S.switching = false; }
+    if (act === "login-codex") { await api("/api/connect/login", { ai: "codex" }); toast("A browser window opened. Sign in to ChatGPT there."); }
     if (act === "code") { await api("/api/connect/code", { code: box.querySelector(".codeIn").value }); toast("Code sent."); }
     if (act === "key") { const r = await api("/api/key", { key: box.querySelector(".keyIn").value }); toast(r.message || "Key saved."); S.switching = false; }
+    if (act === "free") { await api("/api/freekey", { account: b.dataset.acct, key: box.querySelector(".free-" + b.dataset.acct).value }); toast("Key saved in your Keychain."); }
+    if (act === "delfree") { if (!confirm("Remove this key from your Keychain?")) return; await api("/api/freekey", { account: b.dataset.acct, delete: true }); }
     if (act === "delkey") { if (!confirm("Remove the API key from your Keychain?")) return; await api("/api/key", { delete: true }); toast("Key removed."); }
-    if (act === "logout") { if (!confirm("Sign Claude Code out on this Mac?")) return; await api("/api/connect/logout", {}); toast("Signed out."); }
+    if (act === "logout") { if (!confirm("Sign out on this Mac?")) return; await api("/api/connect/logout", {}); toast("Signed out."); }
     if (act === "switch") S.switching = true;
     if (act === "cancel") S.switching = false;
   } catch (err) { toast(err.message); }
@@ -215,17 +248,18 @@ const n0 = x => Number(x || 0).toLocaleString();
 const money = x => "$" + Number(x || 0).toFixed(2);
 async function loadUsage() {
   const u = await api("/api/usage");
-  const plan = u.mode === "subscription";
+  const plan = u.ai === "claude" && u.mode === "subscription";
   const stat = (k, t) => `<div class="stat"><div class="k">${k}</div><div class="v">${money(t.cost)}</div><div class="d">${t.runs} run${t.runs === 1 ? "" : "s"} · ${n0(t.tokens)} tokens · ${t.minutes} min of Claude time</div></div>`;
   $("#usageBody").innerHTML = `
     <div class="note">${plan
       ? `You're on your <b>Claude plan</b>, so you aren't billed these amounts: they show what the same work would cost on the API, to compare videos. Your plan's own limits are at <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">claude.ai › Settings › Usage</a>.`
-      : `You're using an <b>API key</b>: these are the amounts Anthropic charges for each run (as Claude Code reports them).`}</div>
+      : u.ai === "claude" ? `You're using an <b>API key</b>: these are the amounts Anthropic charges for each run (as Claude Code reports them).`
+      : `Free models and ChatGPT sign-ins show tokens and time; their cost shows as $0.00 because you aren't billed per run.`}</div>
     <div class="stats">${stat("Today", u.today)}${stat("This month", u.month)}${stat("All time", u.all)}</div>
     <div class="panel" style="max-width:none">
       <h2>Every run</h2>
-      ${u.rows.length ? `<table class="use"><thead><tr><th>When</th><th>Video</th><th>Run</th><th class="n">Cost</th><th class="n">Tokens in</th><th class="n">Tokens out</th><th class="n">Cached</th><th class="n">Steps</th><th class="n">Minutes</th></tr></thead><tbody>
-        ${u.rows.map(r => `<tr><td>${esc(r.at)}</td><td>${esc(r.title)}</td><td>${r.kind === "make" ? "New video" : "Changes"}${r.ok ? "" : " <span class='bad'>(failed)</span>"}${r.mode === "apikey" ? "" : " <span class='muted'>· plan</span>"}</td><td class="n">${money(r.cost)}</td><td class="n">${n0(r.input + r.cacheWrite)}</td><td class="n">${n0(r.output)}</td><td class="n">${n0(r.cacheRead)}</td><td class="n">${r.turns}</td><td class="n">${r.minutes}</td></tr>`).join("")}
+      ${u.rows.length ? `<table class="use"><thead><tr><th>When</th><th>Video</th><th>Run</th><th>AI</th><th class="n">Cost</th><th class="n">Tokens in</th><th class="n">Tokens out</th><th class="n">Cached</th><th class="n">Steps</th><th class="n">Minutes</th></tr></thead><tbody>
+        ${u.rows.map(r => `<tr><td>${esc(r.at)}</td><td>${esc(r.title)}</td><td>${r.kind === "make" ? "New video" : "Changes"}${r.ok ? "" : " <span class='bad'>(failed)</span>"}</td><td>${esc({ claude: r.mode === "apikey" ? "Claude · key" : "Claude · plan", codex: "ChatGPT", opencode: "OpenCode free" }[r.ai || "claude"])}</td><td class="n">${money(r.cost)}</td><td class="n">${n0(r.input + r.cacheWrite)}</td><td class="n">${n0(r.output)}</td><td class="n">${n0(r.cacheRead)}</td><td class="n">${r.turns}</td><td class="n">${r.minutes}</td></tr>`).join("")}
       </tbody></table>` : `<div class="empty">Nothing yet. Each video you make shows up here with what Claude used.</div>`}
     </div>`;
 }

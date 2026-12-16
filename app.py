@@ -47,7 +47,18 @@ VOICES = [  # edge-tts voices (natural, need internet); the engine falls back to
     ("en-IN-PrabhatNeural", "Prabhat · Indian male"), ("en-IN-NeerjaNeural", "Neerja · Indian female"),
 ]
 DEFAULTS = {"library": os.path.expanduser("~/Movies/GRIT Film Studio"), "connection": "subscription", "model": "",
-            "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45}
+            "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45,
+            "ai": "claude", "ocModel": "opencode/big-pickle", "codexModel": ""}
+
+# The AIs that can make films. Each must work on its own: write files, run the render, look at frames, fix problems.
+AIS = [
+    {"id": "claude", "name": "Claude", "badge": "Recommended",
+     "line": "Best films. Your Claude Pro or Max plan, or an Anthropic API key. Claude's free plan doesn't include this."},
+    {"id": "codex", "name": "ChatGPT (Codex)", "badge": "Free account works",
+     "line": "Sign in with ChatGPT. Free accounts are included with small limits, so a long film may run out partway."},
+    {"id": "opencode", "name": "OpenCode free models", "badge": "No account",
+     "line": "Free open models, no sign-up. Quality varies and the free list changes. Free models may use your prompts for training."},
+]
 
 
 # ---------------------------------------------------------------- settings & storage
@@ -96,24 +107,27 @@ def get_project(pid):
 
 
 # ---------------------------------------------------------------- API key in the Mac Keychain (never in a file)
-def key_get():
+KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_GENERATIVE_AI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
+
+
+def key_get(account="anthropic"):
     if not IS_MAC:
-        return os.environ.get("ANTHROPIC_API_KEY", "")
-    r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "anthropic", "-w"],
+        return os.environ.get(KEY_ENV[account], "")
+    r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
                        capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def key_set(value):
+def key_set(value, account="anthropic"):
     if not IS_MAC:
         raise RuntimeError("The Keychain is only on a Mac.")
-    subprocess.run(["security", "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", "anthropic", "-w", value],
+    subprocess.run(["security", "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", account, "-w", value],
                    check=True, capture_output=True)
 
 
-def key_delete():
+def key_delete(account="anthropic"):
     if IS_MAC:
-        subprocess.run(["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "anthropic"], capture_output=True)
+        subprocess.run(["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], capture_output=True)
 
 
 # ---------------------------------------------------------------- styles
@@ -407,21 +421,87 @@ INSTALL = {"node": install_node, "ffmpeg": install_ffmpeg, "engine": install_eng
            "voice": install_voice, "claude": install_claude}
 
 
-# ---------------------------------------------------------------- connecting Claude
-LOGIN = {"proc": None, "fd": None, "url": "", "running": False, "error": ""}
+# ---------------------------------------------------------------- the other AIs (installed when you pick them)
+AI_PKG = {"codex": ("@openai/codex", "codex"), "opencode": ("opencode-ai", "opencode")}
+AI_SETUP = {}  # ai id -> "installing" | "failed: …"
 
 
-def login_start(console=False):
+def install_ai(ai):
+    pkg, binname = AI_PKG[ai]
+    AI_SETUP[ai] = "installing"
+    try:
+        npm_install([pkg])
+        link(os.path.join(PKGS, "node_modules", ".bin", binname), binname)
+        AI_SETUP.pop(ai, None)
+    except subprocess.CalledProcessError as e:
+        AI_SETUP[ai] = "failed: " + ((e.stderr or "") if isinstance(e.stderr, str) else str(e)).strip()[-300:]
+    except Exception as e:  # noqa: BLE001
+        AI_SETUP[ai] = "failed: %s" % e
+
+
+def codex_status():
+    codex = which("codex")
+    if not codex:
+        return {"installed": False, "loggedIn": False}
+    ok, out = run_ok([codex, "login", "status"])
+    return {"installed": True, "loggedIn": ok and "not logged in" not in out.lower(), "detail": out}
+
+
+OC_CONFIG = os.path.join(HOME, "opencode.json")
+
+
+def oc_config():
+    """OpenCode's permissions for film work: edit files, run only the engine's tools, nothing else."""
+    allow = {c: "allow" for c in ("node *", "python3 *", "ffmpeg *", "ffprobe *", "ls *", "mkdir *", "cat *", "cp *")}
+    allow["*"] = "deny"
+    save_json(OC_CONFIG, {"$schema": "https://opencode.ai/config.json", "autoupdate": False,
+                          "permission": {"edit": "allow", "bash": allow, "webfetch": "deny", "external_directory": "deny"}})
+    return OC_CONFIG
+
+
+def oc_models():
+    oc = which("opencode")
+    if not oc:
+        return []
+    out = []
+    for prov in ("opencode", "google", "openrouter"):
+        if prov == "google" and not key_get("gemini"):
+            continue
+        if prov == "openrouter" and not key_get("openrouter"):
+            continue
+        try:
+            r = subprocess.run([oc, "models", prov], capture_output=True, text=True, timeout=60, env=ai_env())
+            txt = r.stdout
+        except Exception:  # noqa: BLE001
+            txt = ""
+        for line in txt.splitlines():
+            m = line.strip()
+            if not m.startswith(prov + "/"):
+                continue
+            free = m.endswith("-free") or m.endswith(":free") or m == "opencode/big-pickle"
+            if prov == "openrouter" and not free:
+                continue
+            if prov == "opencode" and not free:
+                continue
+            out.append({"id": m, "free": free or prov == "google", "provider": prov})
+    return out
+
+
+# ---------------------------------------------------------------- connecting (Claude or ChatGPT sign-in)
+LOGIN = {"proc": None, "fd": None, "url": "", "running": False, "error": "", "ai": ""}
+
+
+def login_start(ai="claude"):
     import pty
     login_stop()
-    claude = which("claude")
-    if not claude:
-        raise RuntimeError("Install first: Claude Code isn't installed yet.")
+    tool = which("claude" if ai == "claude" else "codex")
+    if not tool:
+        raise RuntimeError("Install first: it isn't installed yet.")
     master, slave = pty.openpty()
-    cmd = [claude, "auth", "login"] + (["--console"] if console else [])
+    cmd = [tool, "auth", "login"] if ai == "claude" else [tool, "login"]
     proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=tool_env(), start_new_session=True, close_fds=True)
     os.close(slave)
-    LOGIN.update(proc=proc, fd=master, url="", running=True, error="")
+    LOGIN.update(proc=proc, fd=master, url="", running=True, error="", ai=ai)
 
     def reader():
         buf = ""
@@ -480,21 +560,41 @@ def key_check(k):
     return True, "Saved, but couldn't reach Anthropic to test it (code %s)." % (code or "none")
 
 
+def ai_env():
+    env = tool_env()
+    for acct in ("gemini", "openrouter"):
+        k = key_get(acct)
+        if k:
+            env[KEY_ENV[acct]] = k
+    env["OPENCODE_CONFIG"] = OC_CONFIG
+    return env
+
+
 def connection():
     s = settings()
+    ai = s.get("ai") or "claude"
+    if ai == "codex":
+        st = codex_status()
+        return {"ai": ai, "mode": "chatgpt", "ok": st["loggedIn"], "installed": st["installed"],
+                "detail": "Signed in with ChatGPT" if st["loggedIn"] else ("Not signed in yet" if st["installed"] else "Not installed yet")}
+    if ai == "opencode":
+        inst = bool(which("opencode"))
+        return {"ai": ai, "mode": "free", "ok": inst, "installed": inst, "model": s.get("ocModel"),
+                "keys": {"gemini": bool(key_get("gemini")), "openrouter": bool(key_get("openrouter"))},
+                "detail": ("Model: " + (s.get("ocModel") or "")) if inst else "Not installed yet"}
     if s["connection"] == "apikey":
         ok = bool(key_get())
-        return {"mode": "apikey", "ok": ok, "detail": "API key saved in your Keychain" if ok else "No API key saved yet"}
+        return {"ai": "claude", "mode": "apikey", "ok": ok, "detail": "API key saved in your Keychain" if ok else "No API key saved yet"}
     st = claude_status()
     who = st.get("email") or st.get("org") or ""
-    return {"mode": "subscription", "ok": st["loggedIn"], "installed": st["installed"],
+    return {"ai": "claude", "mode": "subscription", "ok": st["loggedIn"], "installed": st["installed"],
             "detail": ("Signed in" + (" as " + who if who else "")) if st["loggedIn"] else ("Not signed in yet" if st["installed"] else "Install first")}
 
 
 def check():
     items = [{"id": sid, "name": name, "ok": step_ok(sid)} for sid, name in STEPS]
     c = connection()
-    items.append({"id": "connection", "name": "Claude connection", "ok": c["ok"], "detail": c["detail"]})
+    items.append({"id": "connection", "name": "AI connection", "ok": c["ok"], "detail": c["detail"]})
     return items
 
 
@@ -504,7 +604,10 @@ USAGE_FILE = os.path.join(HOME, "usage.jsonl")
 
 def log_usage(p, job, result):
     u = result.get("usage") or {}
-    row = {"at": now(), "project": p["id"], "title": p["title"], "kind": job["kind"], "mode": settings()["connection"],
+    s = settings()
+    ai = job.get("ai") or s.get("ai") or "claude"
+    row = {"at": now(), "project": p["id"], "title": p["title"], "kind": job["kind"], "ai": ai,
+           "mode": s["connection"] if ai == "claude" else ("chatgpt" if ai == "codex" else "free"),
            "cost": round(float(result.get("total_cost_usd") or 0), 4), "input": int(u.get("input_tokens") or 0),
            "output": int(u.get("output_tokens") or 0), "cacheRead": int(u.get("cache_read_input_tokens") or 0),
            "cacheWrite": int(u.get("cache_creation_input_tokens") or 0), "turns": int(result.get("num_turns") or 0),
@@ -533,7 +636,7 @@ def usage():
                 "tokens": sum(r["input"] + r["output"] + r["cacheRead"] + r["cacheWrite"] for r in rs),
                 "output": sum(r["output"] for r in rs)}
     return {"today": total([r for r in rows if r["at"].startswith(today)]), "month": total([r for r in rows if r["at"].startswith(month)]),
-            "all": total(rows), "rows": list(reversed(rows))[:300], "mode": settings()["connection"]}
+            "all": total(rows), "rows": list(reversed(rows))[:300], "mode": settings()["connection"], "ai": settings().get("ai", "claude")}
 
 
 # ---------------------------------------------------------------- jobs (one at a time)
@@ -604,6 +707,114 @@ def claude_cmd(prompt, p, resume=None):
     return cmd, env
 
 
+def other_cmd(ai, prompt, resume=None):
+    s = settings()
+    env = ai_env()
+    if ai == "codex":
+        codex = which("codex") or "codex"
+        opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.network_access=true"]
+        if s.get("codexModel"):
+            opts += ["-m", s["codexModel"]]
+        cmd = [codex, "exec", "resume"] + opts + [resume, prompt] if resume else [codex, "exec"] + opts + [prompt]
+        return cmd, env
+    oc = which("opencode") or "opencode"
+    oc_config()
+    cmd = [oc, "run", "--format", "json", "--dir", ENGINE, "-m", s.get("ocModel") or "opencode/big-pickle"]
+    if resume:
+        cmd += ["--session", resume]
+    return cmd + [prompt], env
+
+
+def cmd_label(cmdline):
+    return ("Checking every frame for problems" if "readcheck" in cmdline else
+            "Rendering the film" if "build-film" in cmdline else
+            "Recording the voice" if "tts_align" in cmdline else
+            "Looking at frames" if "ffmpeg" in cmdline and "frames" in cmdline else cmdline[:90])
+
+
+class Acc(object):
+    """What a run reported, in one shape for every AI (the Claude result's shape)."""
+    def __init__(self):
+        self.session, self.cost, self.turns, self.error, self.text, self.result = None, 0.0, 0, "", "", None
+        self.tok = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        self.start = time.time()
+
+    def final(self):
+        if self.result is not None:
+            return self.result
+        return {"session_id": self.session, "total_cost_usd": round(self.cost, 4), "usage": self.tok, "num_turns": self.turns,
+                "duration_ms": int((time.time() - self.start) * 1000), "is_error": bool(self.error), "result": self.error or self.text}
+
+
+def parse_event(ai, ev, acc):
+    """Feed lines from one JSON event; also fills acc (session, usage, errors)."""
+    if ai == "claude":
+        if ev.get("type") == "system" and ev.get("subtype") == "init":
+            acc.session = ev.get("session_id")
+        if ev.get("type") == "result":
+            acc.result = ev
+        return friendly(ev) or []
+    lines = []
+    t = ev.get("type", "")
+    if ai == "codex":
+        item = ev.get("item") or {}
+        it = item.get("type")
+        if t == "thread.started":
+            acc.session = ev.get("thread_id") or acc.session
+        elif t == "item.started" and it == "command_execution":
+            lines.append(("tool", cmd_label(item.get("command") or "")))
+        elif t == "item.completed" and it == "agent_message" and (item.get("text") or "").strip():
+            acc.text = item["text"].strip()
+            lines.append(("say", acc.text[:400]))
+        elif t == "item.completed" and it == "file_change":
+            for ch in item.get("changes") or []:
+                lines.append(("tool", "Writing " + os.path.basename(ch.get("path", ""))))
+        elif t == "turn.completed":
+            u = ev.get("usage") or {}
+            acc.turns += 1
+            acc.tok["input_tokens"] += int(u.get("input_tokens") or 0) - int(u.get("cached_input_tokens") or 0)
+            acc.tok["cache_read_input_tokens"] += int(u.get("cached_input_tokens") or 0)
+            acc.tok["output_tokens"] += int(u.get("output_tokens") or 0)
+        elif t in ("turn.failed", "error"):
+            msg = ((ev.get("error") or {}).get("message") if isinstance(ev.get("error"), dict) else None) or ev.get("message") or "ChatGPT stopped with an error."
+            if t == "error" and msg.strip().upper().startswith("WARNING"):
+                lines.append(("tool", msg[:200]))  # Codex reports warnings as error events; they aren't fatal
+            else:
+                acc.error = msg
+                lines.append(("error", msg[:400]))
+        return lines
+    # opencode
+    acc.session = ev.get("sessionID") or acc.session
+    part = ev.get("part") or {}
+    if t == "text" and (part.get("text") or "").strip():
+        acc.text = part["text"].strip()
+        lines.append(("say", acc.text[:400]))
+    elif t == "tool_use":
+        tool, inp = part.get("tool", ""), (part.get("state") or {}).get("input") or {}
+        if tool == "bash":
+            lines.append(("tool", cmd_label(inp.get("command") or "")))
+        elif tool in ("edit", "write"):
+            lines.append(("tool", ("Writing " if tool == "write" else "Editing ") + os.path.basename(inp.get("filePath") or inp.get("path") or "")))
+        elif tool == "read":
+            lines.append(("tool", "Reading " + os.path.basename(inp.get("filePath") or "")))
+        else:
+            lines.append(("tool", tool))
+    elif t == "step_finish":
+        tk = part.get("tokens") or {}
+        cache = tk.get("cache") or {}
+        acc.turns += 1
+        acc.cost += float(part.get("cost") or 0)
+        acc.tok["input_tokens"] += int(tk.get("input") or 0)
+        acc.tok["output_tokens"] += int(tk.get("output") or 0) + int(tk.get("reasoning") or 0)
+        acc.tok["cache_read_input_tokens"] += int(cache.get("read") or 0)
+        acc.tok["cache_creation_input_tokens"] += int(cache.get("write") or 0)
+    elif t == "error":
+        e = ev.get("error") or {}
+        acc.error = ((e.get("data") or {}).get("message") if isinstance(e, dict) else None) or (e.get("name") if isinstance(e, dict) else str(e)) or "The model stopped with an error."
+        lines.append(("error", acc.error[:400]))
+    return lines
+
+
 def friendly(ev):
     """One short line for the progress feed from a stream-json event, or None."""
     t = ev.get("type")
@@ -619,12 +830,7 @@ def friendly(ev):
                 elif name in ("Write", "Edit"):
                     lines.append(("tool", ("Writing " if name == "Write" else "Editing ") + os.path.basename(inp.get("file_path", ""))))
                 elif name == "Bash":
-                    cmdline = inp.get("command", "")
-                    label = ("Checking every frame for problems" if "readcheck" in cmdline else
-                             "Rendering the film" if "build-film" in cmdline else
-                             "Recording the voice" if "tts_align" in cmdline else
-                             "Looking at frames" if "ffmpeg" in cmdline and "frames" in cmdline else cmdline[:90])
-                    lines.append(("tool", label))
+                    lines.append(("tool", cmd_label(inp.get("command", ""))))
                 elif name in ("Glob", "Grep"):
                     lines.append(("tool", "Searching the engine"))
                 else:
@@ -662,21 +868,25 @@ def run_job(job):
     if job["kind"] == "change":
         p["last_note"] = job["note"]
     save_project(p)
+    ai = p.get("ai") or settings().get("ai") or "claude"
+    job["ai"] = ai
+    aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
     try:
-        cmd, env = claude_cmd(prompt, p, resume)
+        cmd, env = claude_cmd(prompt, p, resume) if ai == "claude" else other_cmd(ai, prompt, resume)
     except RuntimeError as e:
         job["log"].append(("error", str(e)))
         finish(job, p, False, str(e))
         return
-    job["log"].append(("tool", "Starting Claude…"))
+    job["log"].append(("tool", "Starting %s…" % aname))
     try:
-        proc = subprocess.Popen(cmd, cwd=ENGINE, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
-                                start_new_session=True)
+        proc = subprocess.Popen(cmd, cwd=ENGINE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, bufsize=1, start_new_session=True)
     except OSError as e:
-        finish(job, p, False, "Couldn't start Claude Code: %s" % e)
+        finish(job, p, False, "Couldn't start %s: %s" % (aname, e))
         return
     job["proc"] = proc
-    result = {}
+    acc = Acc()
+    saved_session = False
     for line in proc.stdout:
         line = line.strip()
         if not line:
@@ -685,20 +895,21 @@ def run_job(job):
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "system" and ev.get("subtype") == "init":
-            p["session"] = ev.get("session_id") or p.get("session")
-            save_project(p)
-        for item in friendly(ev) or []:
+        for item in parse_event(ai, ev, acc):
             job["log"].append(item)
             del job["log"][:-300]
-        if ev.get("type") == "result":
-            result = ev
+        if acc.session and not saved_session:
+            p["session"], saved_session = acc.session, True
+            save_project(p)
     proc.wait()
+    result = acc.final() if (acc.result is not None or acc.turns or acc.text or acc.error or acc.session) else {}
     err = (proc.stderr.read() or "").strip()[-600:]
     if job.get("cancelled"):
         finish(job, p, False, "Stopped.")
         return
     p["session"] = result.get("session_id") or p.get("session")
+    if ai != "claude" and result.get("is_error") and os.path.exists(os.path.join(work, "out", "film.mp4")) and job["kind"] == "make":
+        result["is_error"] = False  # a late hiccup after the film was rendered still counts
     if result:
         log_usage(p, job, result)
     if result.get("total_cost_usd") is not None:
@@ -866,6 +1077,16 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, c)
         if path == "/api/usage":
             return self.send(200, usage())
+        if path == "/api/ais":
+            cur = settings().get("ai") or "claude"
+            out = []
+            for a in AIS:
+                inst = bool(which(a["id"] if a["id"] != "claude" else "claude"))
+                out.append(dict(a, selected=a["id"] == cur, installed=inst, installing=AI_SETUP.get(a["id"]) == "installing",
+                                problem=(AI_SETUP.get(a["id"]) or "")[8:] if (AI_SETUP.get(a["id"]) or "").startswith("failed") else ""))
+            return self.send(200, out)
+        if path == "/api/ai/models":
+            return self.send(200, {"models": oc_models(), "current": settings().get("ocModel")})
         if path == "/api/app":
             return self.send(200, {"mac": IS_MAC, "openAtLogin": os.path.exists(LOGIN_ITEM)})
         if path == "/api/projects":
@@ -913,6 +1134,42 @@ class H(BaseHTTPRequestHandler):
                 s["library"] = os.path.expanduser(b["library"])
             save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True})
+        if path == "/api/ai/select":
+            ai = b.get("ai")
+            if ai not in {a["id"] for a in AIS}:
+                return self.send(400, {"error": "Unknown AI."})
+            s = load_json(SETTINGS_FILE, {})
+            s["ai"] = ai
+            save_json(SETTINGS_FILE, s)
+            if ai in AI_PKG and not which(AI_PKG[ai][1]) and AI_SETUP.get(ai) != "installing":
+                if not npm_cmd():
+                    return self.send(400, {"error": "Press Install first (it sets up Node.js, which this needs)."})
+                threading.Thread(target=install_ai, args=(ai,), daemon=True).start()
+            return self.send(200, {"ok": True})
+        if path == "/api/ai/model":
+            s = load_json(SETTINGS_FILE, {})
+            for k in ("ocModel", "codexModel"):
+                if k in b:
+                    s[k] = (b.get(k) or "").strip()[:120]
+            save_json(SETTINGS_FILE, s)
+            return self.send(200, {"ok": True})
+        if path == "/api/freekey":  # free provider keys for OpenCode: Google AI Studio (Gemini) or OpenRouter
+            acct = b.get("account")
+            if acct not in ("gemini", "openrouter"):
+                return self.send(400, {"error": "Unknown key type."})
+            if b.get("delete"):
+                key_delete(acct)
+                return self.send(200, {"ok": True})
+            k = (b.get("key") or "").strip()
+            if acct == "gemini" and not k.startswith("AIza"):
+                return self.send(400, {"error": "Google AI Studio keys start with AIza."})
+            if acct == "openrouter" and not k.startswith("sk-or-"):
+                return self.send(400, {"error": "OpenRouter keys start with sk-or-."})
+            try:
+                key_set(k, acct)
+            except Exception as e:  # noqa: BLE001
+                return self.send(500, {"error": str(e)})
+            return self.send(200, {"ok": True})
         if path == "/api/key":
             if b.get("delete"):
                 key_delete()
@@ -932,13 +1189,15 @@ class H(BaseHTTPRequestHandler):
             save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True, "message": msg})
         if path == "/api/connect/login":
+            ai = "codex" if b.get("ai") == "codex" else "claude"
             try:
-                login_start()
+                login_start(ai)
             except Exception as e:  # noqa: BLE001
                 return self.send(400, {"error": str(e)})
-            s = load_json(SETTINGS_FILE, {})
-            s["connection"] = "subscription"
-            save_json(SETTINGS_FILE, s)
+            if ai == "claude":
+                s = load_json(SETTINGS_FILE, {})
+                s["connection"] = "subscription"
+                save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True})
         if path == "/api/connect/code":
             try:
@@ -947,9 +1206,11 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": str(e)})
             return self.send(200, {"ok": True})
         if path == "/api/connect/logout":
-            claude = which("claude")
-            if claude:
-                run_ok([claude, "auth", "logout"])
+            if settings().get("ai") == "codex":
+                if which("codex"):
+                    run_ok([which("codex"), "logout"])
+            elif which("claude"):
+                run_ok([which("claude"), "auth", "logout"])
             return self.send(200, {"ok": True})
         if path == "/api/app/login-item":
             try:
@@ -974,12 +1235,15 @@ class H(BaseHTTPRequestHandler):
             script, topic = (b.get("script") or "").strip(), (b.get("topic") or "").strip()
             if not script and not topic:
                 return self.send(400, {"error": "Add a script or a topic."})
+            if not connection()["ok"]:
+                return self.send(400, {"error": "Connect an AI first (Settings › AI)."})
             s = settings()
             p = {"id": uuid.uuid4().hex[:10], "title": slug(b.get("title") or topic or script[:40]), "style": style,
                  "aspect": b.get("aspect") if b.get("aspect") in ("9:16", "16:9") else s["aspect"],
                  "voice": b.get("voice") if b.get("voice") in dict(VOICES) else s["voice"],
                  "seconds": max(15, min(600, int(b.get("seconds") or s["seconds"]))), "script": script[:20000], "topic": topic[:2000],
-                 "notes": (b.get("notes") or "")[:2000], "created": now(), "updated": now(), "status": "queued", "versions": []}
+                 "notes": (b.get("notes") or "")[:2000], "created": now(), "updated": now(), "status": "queued", "versions": [],
+                 "ai": s.get("ai") or "claude"}
             save_project(p)
             job = enqueue(p["id"], "make")
             return self.send(200, {"project": p["id"], "job": job["id"]})
@@ -994,7 +1258,7 @@ class H(BaseHTTPRequestHandler):
                 if not note:
                     return self.send(400, {"error": "Say what to change."})
                 if not p.get("session"):
-                    return self.send(400, {"error": "This video has no Claude session to continue."})
+                    return self.send(400, {"error": "This video has no AI session to continue."})
                 job = enqueue(pid, "change", note[:3000])
                 return self.send(200, {"job": job["id"]})
             if action == "cancel":
