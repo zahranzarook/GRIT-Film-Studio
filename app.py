@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -506,8 +506,9 @@ OC_CONFIG = os.path.join(HOME, "opencode.json")
 
 def oc_config():
     """OpenCode's permissions for film work: edit files, run only the engine's tools, nothing else."""
-    allow = {c: "allow" for c in ("node *", "python3 *", "ffmpeg *", "ffprobe *", "ls *", "mkdir *", "cat *", "cp *")}
-    allow["*"] = "deny"
+    # OpenCode applies the LAST matching rule, so the catch-all deny goes first and the allowed commands after it.
+    allow = {"*": "deny"}
+    allow.update({c: "allow" for c in ("node *", "python3 *", "ffmpeg *", "ffprobe *", "ls *", "mkdir *", "cat *", "cp *")})
     save_json(OC_CONFIG, {"$schema": "https://opencode.ai/config.json", "autoupdate": False,
                           "permission": {"edit": "allow", "bash": allow, "webfetch": "deny", "external_directory": "deny"}})
     return OC_CONFIG
@@ -670,7 +671,7 @@ def log_usage(p, job, result):
            "output": int(u.get("output_tokens") or 0), "cacheRead": int(u.get("cache_read_input_tokens") or 0),
            "cacheWrite": int(u.get("cache_creation_input_tokens") or 0), "turns": int(result.get("num_turns") or 0),
            "minutes": round((result.get("duration_ms") or 0) / 60000.0, 1), "models": sorted((result.get("modelUsage") or {}).keys()),
-           "ok": not result.get("is_error")}
+           "ok": not result.get("is_error") and os.path.exists(os.path.join(work_dir(p["id"]), "out", "film.mp4"))}
     os.makedirs(HOME, exist_ok=True)
     with open(USAGE_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(row) + "\n")
