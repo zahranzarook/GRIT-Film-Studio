@@ -199,10 +199,12 @@ def tool_env():
     return env
 
 
-def run_ok(cmd, timeout=20):
+def run_ok(cmd, timeout=20, limit=200):
+    """Runs a tool. The reply is cut to `limit` characters (for messages); pass limit=None to parse it (JSON)."""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=tool_env())
-        return r.returncode == 0, (r.stdout or r.stderr).strip()[:200]
+        out = (r.stdout or r.stderr).strip()
+        return r.returncode == 0, out if limit is None else out[:limit]
     except Exception as e:  # noqa: BLE001
         return False, str(e)[:200]
 
@@ -339,13 +341,19 @@ def _claude_status():
     claude = which("claude")
     if not claude:
         return {"installed": False, "loggedIn": False}
-    ok, out = run_ok([claude, "auth", "status", "--json"], timeout=20)
+    # Whole reply: a signed-in status (email, organization, plan…) is longer than run_ok's usual 200-character cut,
+    # and a cut reply isn't valid JSON, which made a successful sign-in look like "not signed in".
+    ok, out = run_ok([claude, "auth", "status", "--json"], timeout=20, limit=None)
+    m = re.search(r"\{.*\}", out, re.S)
     try:
-        d = json.loads(out if out.startswith("{") else "{}")
+        d = json.loads(m.group(0)) if m else {}
     except ValueError:
         d = {}
+    plan = str(d.get("subscriptionType") or d.get("plan") or "").strip()
     return {"installed": True, "loggedIn": bool(d.get("loggedIn")), "method": d.get("authMethod", ""),
-            "email": d.get("email") or d.get("accountEmail") or "", "org": d.get("organizationName") or d.get("orgName") or ""}
+            "email": d.get("email") or d.get("accountEmail") or "",
+            "org": d.get("organizationName") or d.get("orgName") or "",
+            "plan": (plan[:1].upper() + plan[1:] + " plan") if plan else ""}
 
 
 STEPS = [("node", "Node.js"), ("ffmpeg", "ffmpeg (video tools)"), ("engine", "Video engine (132 styles)"),
@@ -588,6 +596,10 @@ def login_start(ai="claude"):
             if m and not LOGIN["url"]:
                 LOGIN["url"] = m[0]
         proc.wait()
+        # Forget the "not signed in" answers from while the sign-in was going, before saying it has finished,
+        # so the next check reads the new sign-in instead of a minute-old answer.
+        CACHE.pop("claude-auth", None)
+        CACHE.pop("codex-auth", None)
         LOGIN["running"] = False
     threading.Thread(target=reader, daemon=True).start()
 
@@ -659,9 +671,17 @@ def connection():
         ok = bool(key_get())
         return {"ai": "claude", "mode": "apikey", "ok": ok, "detail": "API key saved in your Keychain" if ok else "No API key saved yet"}
     st = claude_status()
-    who = st.get("email") or st.get("org") or ""
+    if st["loggedIn"] and LOGIN.get("running") and LOGIN.get("ai") == "claude":
+        login_stop()  # signed in: the sign-in program has done its job even if it's still waiting in its terminal
+    who = st.get("email") or ""
+    org = st.get("org") or ""
+    if who and who in org:
+        org = ""  # a personal account's automatic "you@…'s Organization" only repeats the email
+    extra = " · ".join(x for x in (st.get("plan"), org) if x)
     return {"ai": "claude", "mode": "subscription", "ok": st["loggedIn"], "installed": st["installed"],
-            "detail": ("Signed in" + (" as " + who if who else "")) if st["loggedIn"] else ("Not signed in yet" if st["installed"] else "Install first")}
+            "email": st.get("email", ""), "org": st.get("org", ""), "plan": st.get("plan", ""),
+            "detail": ("Signed in" + (" as " + who if who else "") + (" · " + extra if extra else "")) if st["loggedIn"]
+            else ("Not signed in yet" if st["installed"] else "Install first")}
 
 
 def check():
@@ -1328,8 +1348,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"busy": bool(busy()),
                                    "making": any(j["status"] in ("queued", "working") for j in JOBS.values())})
         if path == "/api/connect":
+            running = LOGIN["running"]  # read first: if it finishes meanwhile, the page checks once more
             c = connection()
-            c.update(loginRunning=LOGIN["running"], loginUrl=LOGIN["url"], loginError=LOGIN["error"])
+            c.update(loginRunning=running and LOGIN["running"] or (running and not c.get("ok")),
+                     loginUrl=LOGIN["url"], loginError=LOGIN["error"])
             return self.send(200, c)
         if path == "/api/usage":
             return self.send(200, usage())
@@ -1470,6 +1492,8 @@ class H(BaseHTTPRequestHandler):
                     run_ok([which("codex"), "logout"])
             elif settings().get("ai") == "claude" and which("claude"):
                 run_ok([which("claude"), "auth", "logout"])
+            CACHE.pop("claude-auth", None)
+            CACHE.pop("codex-auth", None)
             return self.send(200, {"ok": True})
         if path == "/api/open":  # links open in the normal browser; only these sites
             url = b.get("url") or ""

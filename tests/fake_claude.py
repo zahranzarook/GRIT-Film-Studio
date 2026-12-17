@@ -6,8 +6,24 @@ import json, os, re, shutil, sys, time
 args = sys.argv[1:]
 if "--version" in args:
     print("0.0.0 (fake Claude Code)"); sys.exit(0)
+# Sign-in, like the real one: a long, pretty-printed status (longer than 200 characters) and a browser login.
+# FAKE_SIGNED_OUT=1 starts signed out; `auth login` then signs in after a few seconds and exits.
+SIGNED = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", "/tmp"), "fake-signed-in")
 if args[:2] == ["auth", "status"]:
-    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "you@example.com"})); sys.exit(0)
+    if os.environ.get("FAKE_SIGNED_OUT") and not os.path.exists(SIGNED):
+        print(json.dumps({"loggedIn": False, "authMethod": "none", "apiProvider": "firstParty"}, indent=2)); sys.exit(1)
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "email": "you@example.com",
+                      "orgId": "00000000-0000-0000-0000-000000000000", "orgName": "you@example.com's Organization",
+                      "subscriptionType": "max", "configDirectory": os.environ.get("CLAUDE_CONFIG_DIR", "")}, indent=2)); sys.exit(0)
+if args[:2] == ["auth", "login"]:
+    print("Opening browser to sign in…\nIf the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&client_id=fake", flush=True)
+    time.sleep(float(os.environ.get("FAKE_LOGIN_SECONDS", "4")))
+    open(SIGNED, "w").close()
+    print("Login successful.", flush=True); sys.exit(0)
+if args[:2] == ["auth", "logout"]:
+    if os.path.exists(SIGNED):
+        os.remove(SIGNED)
+    print("Successfully logged out."); sys.exit(0)
 prompt = args[args.index("-p") + 1] if "-p" in args else ""
 work = (re.search(r"Work only in this folder: (\S+)", prompt) or re.search(r"(/\S+/studio/\w+)", prompt)).group(1)
 
