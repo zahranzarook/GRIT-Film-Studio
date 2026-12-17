@@ -603,13 +603,14 @@ def check_updates(force=False):
         r = subprocess.run([curl, "-fsSL", "--max-time", "15", "-A", "GRIT-Film-Studio/" + APP_VERSION, UPDATE_URL],
                            capture_output=True, text=True, timeout=25)
         if r.returncode:
-            raise RuntimeError("offline" if r.returncode in (6, 7, 28) else "no answer")
+            why = {6: "offline", 7: "offline", 28: "no answer in time", 22: "not found"}.get(r.returncode, "no answer")
+            raise RuntimeError("%s; curl %d: %s" % (why, r.returncode, (r.stderr or "").strip()[:80]))
         d = json.loads(r.stdout[:200_000])
         if not (isinstance(d, dict) and d.get("version") and _download_ok(str(d.get("download") or ""))):
             raise RuntimeError("unreadable answer")
         UPDATE.update(latest=d, error="")
     except Exception as e:  # noqa: BLE001
-        UPDATE.update(error="Couldn't check for updates (%s)." % (str(e)[:60] or "offline"))
+        UPDATE.update(error="Couldn't check for updates (%s)." % (str(e)[:140] or "offline"))
     notify_update()
     return UPDATE
 
@@ -655,7 +656,7 @@ def cant_install_reason():
 
 def update_state():
     d = update_available()
-    return {"current": APP_VERSION, "available": bool(d), "latest": (d or {}).get("version", ""),
+    return {"current": APP_VERSION, "available": bool(d), "source": UPDATE_URL, "latest": (d or {}).get("version", ""),
             "notes": (d or {}).get("notes", ""), "page": (d or {}).get("page", ""),
             "canInstall": not cant_install_reason(), "why": cant_install_reason(),
             "checked": UPDATE["checked"], "error": UPDATE["error"], "install": dict(INSTALL)}

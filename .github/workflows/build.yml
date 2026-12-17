@@ -74,12 +74,17 @@ jobs:
           (cd dist && ditto -c -k --keepParent "GRIT Film Studio.app" "$SRV/next.zip")
           cp "$T/app.py.orig" app.py
           python -c "import hashlib,json,os,sys;z=sys.argv[1];print(json.dumps({'version':sys.argv[2],'notes':'test','download':'http://127.0.0.1:8899/next.zip','page':'','sha256':hashlib.sha256(open(z,'rb').read()).hexdigest(),'size':os.path.getsize(z)}))" "$SRV/next.zip" "$NEXT" > "$SRV/latest.json"
-          (cd "$SRV" && python -m http.server 8899 >/dev/null 2>&1 &)
+          (cd "$SRV" && python -m http.server 8899 --bind 127.0.0.1 >"$T/http.log" 2>&1 &)
+          for i in $(seq 1 20); do curl -sf -m 2 http://127.0.0.1:8899/latest.json && break; sleep 0.5; done
+          # make sure the smoke test's studio is gone, so the copy under test is the one answering
+          for i in $(seq 1 40); do curl -s -m 1 http://127.0.0.1:$PORT/api/ping >/dev/null || break; sleep 0.5; done
           launchctl setenv FILM_STUDIO_UPDATE_URL http://127.0.0.1:8899/latest.json
-          open "$T/Applications/GRIT Film Studio.app"
+          open --env FILM_STUDIO_UPDATE_URL=http://127.0.0.1:8899/latest.json "$T/Applications/GRIT Film Studio.app"
           for i in $(seq 1 120); do curl -s -m 1 http://127.0.0.1:$PORT/api/ping | grep -q "\"version\": \"$VER\"" && break; sleep 1; done
-          curl -s "http://127.0.0.1:$PORT/api/update?force=1" | tee "$T/u.json"
-          python -c "import json,sys;u=json.load(open(sys.argv[1]));assert u['available'] and u['canInstall'], u" "$T/u.json"
+          curl -s "http://127.0.0.1:$PORT/api/update?force=1" | tee "$T/u.json"; echo
+          python -c "import json,sys;u=json.load(open(sys.argv[1]));assert u['available'] and u['canInstall'], u" "$T/u.json" || {
+            echo "--- launcher.log"; tail -40 ~/.grit-film-studio/launcher.log; echo "--- server.log"; tail -40 ~/.grit-film-studio/server.log
+            echo "--- http.log"; cat "$T/http.log"; ps -Eww -o pid,command | grep -i "app.py" | grep -v grep | head -5; exit 1; }
           curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$PORT/api/update/install
           for i in $(seq 1 180); do curl -s -m 1 http://127.0.0.1:$PORT/api/ping | grep -q "\"version\": \"$NEXT\"" && break; sleep 1; done
           tail -30 ~/.grit-film-studio/launcher.log || true
