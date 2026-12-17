@@ -47,12 +47,13 @@ jobs:
 
       - name: Smoke test (the window starts and the studio answers)
         run: |
+          defaults write io.grittech.filmstudio skipMoveToApplications -bool true   # no "Move to Applications" prompt on the runner
           open "dist/GRIT Film Studio.app"
           for i in $(seq 1 120); do
             if curl -s -m 1 http://127.0.0.1:8795/api/ping | grep -q grit-film-studio; then echo "studio is up"; break; fi
             sleep 1
           done
-          curl -s http://127.0.0.1:8795/api/ping
+          curl -s http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$VER\"" || (echo "wrong version answering"; curl -s http://127.0.0.1:8795/api/ping; exit 1)
           pgrep -fl "GRIT Film Studio" || (echo "the app isn't running"; exit 1)
           tail -20 ~/.grit-film-studio/launcher.log || true
 

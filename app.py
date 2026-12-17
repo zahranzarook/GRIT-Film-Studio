@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1593,6 +1593,19 @@ def stop_old():
     except Exception:  # noqa: BLE001
         pass
     for _ in range(40):
+        time.sleep(0.25)
+        if not server_up():
+            return
+    # It didn't quit (an old studio whose files are gone, or stuck): stop the studio process holding the port.
+    try:
+        pids = subprocess.run(["lsof", "-ti", "tcp:%d" % PORT, "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()
+        for pid in pids:
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", pid], capture_output=True, text=True).stdout
+            if ("app.py" in cmd and ".grit-film-studio" in cmd) or "GRIT Film Studio" in cmd:
+                os.kill(int(pid), 9)
+    except Exception:  # noqa: BLE001
+        pass
+    for _ in range(20):
         time.sleep(0.25)
         if not server_up():
             return

@@ -4,9 +4,11 @@
 // Closing the window or quitting leaves the studio server running, so videos keep being made in the background.
 import Cocoa
 import WebKit
+import Darwin
 
 let port = ProcessInfo.processInfo.environment["FILM_STUDIO_PORT"] ?? "8795"
 let home = URL(string: "http://127.0.0.1:\(port)/")!
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     var window: NSWindow!
@@ -14,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var started = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        if offerMoveToApplications() { return }
         buildMenu()
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()                      // keeps the theme choice (localStorage)
@@ -54,7 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // ---------------------------------------------------------------- start the studio server
     func startStudio() {
         DispatchQueue.global().async {
-            if !self.ping() {
+            // Start (or replace) the studio unless this exact version is already running.
+            // An older version still running is asked to quit by start.sh, so the window never shows an old studio.
+            if !self.isCurrent(self.pingVersion()) {
                 let script = Bundle.main.path(forResource: "start", ofType: "sh")!
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -65,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 p.waitUntilExit()
             }
             for _ in 0..<240 {                                     // up to 60 s (the first run may fetch Python)
-                if self.ping() { DispatchQueue.main.async { self.open() }; return }
+                if self.isCurrent(self.pingVersion()) { DispatchQueue.main.async { self.open() }; return }
                 Thread.sleep(forTimeInterval: 0.25)
             }
             DispatchQueue.main.async {
@@ -75,17 +80,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    func ping() -> Bool {
-        var ok = false
+    func isCurrent(_ v: String?) -> Bool {
+        guard let v = v else { return false }
+        return appVersion.isEmpty || v == appVersion
+    }
+
+    // The running studio's version, or nil when none answers.
+    func pingVersion() -> String? {
+        var found: String? = nil
         let sem = DispatchSemaphore(value: 0)
         var req = URLRequest(url: home.appendingPathComponent("api/ping"))
         req.timeoutInterval = 1.5
         URLSession.shared.dataTask(with: req) { data, _, _ in
-            if let d = data, let s = String(data: d, encoding: .utf8), s.contains("grit-film-studio") { ok = true }
+            if let d = data, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+               (o["app"] as? String) == "grit-film-studio" {
+                found = (o["version"] as? String) ?? "?"
+            }
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + 2)
-        return ok
+        return found
+    }
+
+    // ---------------------------------------------------------------- first open: offer to move into Applications
+    // Returns true when the app is being moved (this copy quits and the moved one opens).
+    func offerMoveToApplications() -> Bool {
+        let here = originalURL(Bundle.main.bundleURL)
+        let apps = URL(fileURLWithPath: "/Applications")
+        if here.path.hasPrefix(apps.path + "/") || here.path.hasPrefix(NSHomeDirectory() + "/Applications/") { return false }
+        if UserDefaults.standard.bool(forKey: "skipMoveToApplications") { return false }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Move GRIT Film Studio to your Applications folder?"
+        a.informativeText = "It will open from Applications from now on, and updates replace it in one place."
+        a.addButton(withTitle: "Move to Applications")
+        a.addButton(withTitle: "Not Now")
+        a.showsSuppressionButton = true
+        a.suppressionButton?.title = "Don't ask again"
+        let r = a.runModal()
+        if a.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: "skipMoveToApplications") }
+        if r != .alertFirstButtonReturn { return false }
+        let dest = apps.appendingPathComponent(here.lastPathComponent)
+        let fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: dest.path) {              // an older copy: to the Bin (recoverable), not deleted
+                stopRunningCopies(at: dest)
+                try fm.trashItem(at: dest, resultingItemURL: nil)
+            }
+            do { try fm.moveItem(at: here, to: dest) } catch { try fm.copyItem(at: here, to: dest) }
+        } catch {
+            let e = NSAlert()
+            e.messageText = "Couldn't move it automatically"
+            e.informativeText = "Drag GRIT Film Studio into the Applications folder in Finder, then open it from there."
+            e.runModal()
+            return false
+        }
+        run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dest.path])
+        let o = Process()
+        o.executableURL = URL(fileURLWithPath: "/bin/sh")
+        o.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", dest.path]
+        try? o.run()
+        NSApp.terminate(nil)
+        return true
+    }
+
+    // An app opened from Downloads may run from a hidden read-only copy (App Translocation); find the real one.
+    func originalURL(_ url: URL) -> URL {
+        guard url.path.contains("/AppTranslocation/") else { return url }
+        typealias F = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+        if let h = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
+           let sym = dlsym(h, "SecTranslocateCreateOriginalPathForURL") {
+            let f = unsafeBitCast(sym, to: F.self)
+            if let r = f(url as CFURL, nil) { return r.takeRetainedValue() as URL }
+        }
+        return url
+    }
+
+    func stopRunningCopies(at url: URL) {
+        for app in NSWorkspace.shared.runningApplications where app.bundleURL?.standardizedFileURL == url.standardizedFileURL {
+            app.terminate()
+        }
+    }
+
+    func run(_ path: String, _ args: [String]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        try? p.run()
+        p.waitUntilExit()
     }
 
     func open() {
