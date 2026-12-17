@@ -28,9 +28,16 @@ js()   { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 up()   { get /api/ping | grep -q grit-film-studio; }
 running_version() { get /api/ping | js 'd.get("version","")' 2>/dev/null; }
 app_pids() { pgrep -f "GRIT Film Studio.app/Contents/MacOS" || true; }
-open_app() {  # $1 = path of the .app
+open_app() {  # $1 = path of the .app. Ready = the app has made its install decision and its studio answers.
+  local before; before=$(grep "app: open" "$D/launcher.log" 2>/dev/null | tail -1)
   open -n --env FILM_STUDIO_NO_MOVE=1 --env "FILM_STUDIO_IDLE=${IDLE:-90}" "$1"
-  for _ in $(seq 1 240); do [ "$(running_version)" = "$VER" ] && return 0; sleep 1; done
+  for _ in $(seq 1 240); do
+    local last; last=$(grep "app: open" "$D/launcher.log" 2>/dev/null | tail -1)
+    if [ -n "$last" ] && [ "$last" != "$before" ] && [ "$(running_version)" = "$VER" ]; then
+      echo "    $(grep "app: open" "$D/launcher.log" | tail -1 | sed 's/.*app: //')"; sleep 2; return 0
+    fi
+    sleep 1
+  done
   bad "the studio $VER didn't start from $1"; tail -30 "$D/launcher.log" 2>/dev/null; return 1
 }
 quit_app() {

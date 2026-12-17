@@ -66,21 +66,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func prepareInstall(_ done: @escaping () -> Void) {
         let me = originalURL(Bundle.main.bundleURL)
         var fresh = false
-        if let d = try? Data(contentsOf: installMark) {
-            var stale = false
-            if let prev = try? URL(resolvingBookmarkData: d, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale) {
-                if prev.standardizedFileURL.path.contains("/.Trash/") { fresh = true }
-            } else {
-                fresh = true                                          // the copy opened last no longer exists
+        var why = "same app"
+        if FileManager.default.fileExists(atPath: installMark.path) {
+            switch previousCopy() {
+            case .installed(let p): why = "previous copy still installed at " + p
+            case .gone(let r): fresh = true; why = "previous copy " + r
             }
         } else if FileManager.default.fileExists(atPath: dataDir.path) {
-            fresh = true                                              // left by a removed copy or an older version
+            fresh = true; why = "data from an older version or a removed copy"
+        } else {
+            why = "first install"
         }
+        let note = "open \(appVersion) from \(me.path): \(fresh ? "START FRESH" : "keep data") (\(why))"
         let finish = {
             try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
             if let b = try? me.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
                 try? b.write(to: installMark)
             }
+            self.openedFrom = me.path
+            self.log(note)
             done()
         }
         if fresh { clearEverything(alsoVideos: false) { finish() } } else { finish() }
@@ -114,6 +118,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
+    enum Previous { case installed(String), gone(String) }
+
+    // Where is the copy that was opened last? Still installed (here or moved), or in the Bin / deleted.
+    func previousCopy() -> Previous {
+        guard let d = try? Data(contentsOf: installMark) else { return .gone("unknown") }
+        var stale = false
+        do {
+            let u = try URL(resolvingBookmarkData: d, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale)
+            let p = u.standardizedFileURL.path
+            if p.contains("/.Trash/") { return .gone("is in the Bin") }
+            if !FileManager.default.fileExists(atPath: p) { return .gone("no longer exists") }
+            return .installed(p)
+        } catch {
+            return .gone("can't be found (deleted)")
+        }
+    }
+
+    func log(_ s: String) {
+        let line = "\(Date()) app: \(s)\n"
+        try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        let f = dataDir.appendingPathComponent("launcher.log")
+        if let h = try? FileHandle(forWritingTo: f) { h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); h.closeFile() }
+        else { try? line.write(to: f, atomically: true, encoding: .utf8) }
+    }
+
     // Stop any studio that is running (this version or an older one).
     func stopServer() {
         _ = http("POST", "api/app/quit", "{\"force\": true}")
@@ -133,13 +162,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     // ---------------------------------------------------------------- the studio lives only while the app does
+    var openedFrom = ""
     func heartbeat() {
         // Deleted while open (moved to the Bin): stop everything and quit; the next install starts fresh.
-        if let d = try? Data(contentsOf: installMark) {
-            var stale = false
-            if let now = try? URL(resolvingBookmarkData: d, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
-               now.standardizedFileURL.path.contains("/.Trash/") {
+        // Moved somewhere else (e.g. into Applications): carry on and remember the new place.
+        if openedFrom.isEmpty { openedFrom = originalURL(Bundle.main.bundleURL).path }
+        if !FileManager.default.fileExists(atPath: openedFrom) {
+            switch previousCopy() {
+            case .installed(let p):
+                openedFrom = p
+            case .gone(let r):
+                log("app \(r) while open: stopping")
                 quitting = true
+                beat?.invalidate()
                 DispatchQueue.global().async { self.stopServer(); DispatchQueue.main.async { NSApp.terminate(nil) } }
                 return
             }

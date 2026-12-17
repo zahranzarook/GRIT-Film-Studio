@@ -328,7 +328,7 @@ def py_wrapper():
 
 
 def py_ok():
-    return cached("py", 600, lambda: run_ok([py_wrapper(), "-c", "import numpy, scipy, edge_tts"], timeout=60)[0])
+    return cached("py", 600, lambda: run_ok([py_wrapper(), "-c", "import numpy, scipy, edge_tts, PIL"], timeout=60)[0])
 
 
 def claude_status():
@@ -470,7 +470,7 @@ def install_chrome():
 
 def install_voice():
     os.makedirs(PYLIB, exist_ok=True)
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "numpy", "scipy", "edge-tts"],
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "numpy", "scipy", "edge-tts", "pillow"],
                        capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[-400:])
@@ -1305,7 +1305,8 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local_only():
             return
-        SEEN["at"] = time.time()
+        if not self.path.startswith(("/api/ping", "/api/busy")):  # "are you there?" checks don't keep it alive
+            SEEN["at"] = time.time()
         u = urlparse(self.path)
         path = unquote(u.path)
         if path in ("/", "/studio", "/studio/"):
