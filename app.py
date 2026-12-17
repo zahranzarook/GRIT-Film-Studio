@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -177,8 +177,25 @@ def which(cmd):
                                       if os.path.exists(p)), None)
 
 
+AI_HOME = os.path.join(HOME, "ai")  # the studio's own sign-ins, separate from any already on this computer
+OUTSIDE_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+                "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY")
+
+
 def tool_env():
+    """Environment for every tool the studio runs. Each AI only sees the sign-in or key given inside the studio:
+    its own config folders under ~/.grit-film-studio/ai, and no API keys inherited from the computer."""
     env = dict(os.environ)
+    for k in OUTSIDE_KEYS:
+        env.pop(k, None)
+    for name, var in (("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")):
+        d = os.path.join(AI_HOME, name)
+        os.makedirs(d, exist_ok=True)
+        env[var] = d
+    for var, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")):  # OpenCode's folders
+        d = os.path.join(AI_HOME, "opencode", sub)
+        os.makedirs(d, exist_ok=True)
+        env[var] = d
     env["PATH"] = os.pathsep.join([BIN] + [os.path.dirname(x) for x in (which("node"), which("ffmpeg")) if x] + [env.get("PATH", "/usr/bin:/bin")])
     env["PLAYWRIGHT_BROWSERS_PATH"] = BROWSERS
     ch = chrome_path()
