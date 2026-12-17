@@ -57,9 +57,9 @@ function newVideo(styleId) {
         <label>What it says
           <div class="seg" id="mode"><button class="on" data-m="script">I have a script</button><button data-m="topic">Just a topic</button></div>
         </label>
-        <textarea id="nScript" placeholder="Paste the narration. Claude uses your words as they are."></textarea>
+        <textarea id="nScript" placeholder="Paste the narration. Your words are used as they are."></textarea>
         <input id="nTopic" type="text" placeholder="e.g. Why we procrastinate, and the 2-minute rule that fixes it" hidden>
-        <label>Notes for Claude (optional) <input id="nNotes" type="text" placeholder="e.g. end on the question, keep it playful, use my channel colours"></label>
+        <label>Notes for the AI (optional) <input id="nNotes" type="text" placeholder="e.g. end on the question, keep it playful, use my channel colours"></label>
       </div>
       <div>
         <label>Style</label>
@@ -68,7 +68,7 @@ function newVideo(styleId) {
         <label>Format <div class="seg" id="aspect"><button data-a="9:16">Vertical 9:16</button><button data-a="16:9">Horizontal 16:9</button></div></label>
         <label>Voice <select id="nVoice">${S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
         <label>Length (seconds) <input id="nSeconds" type="number" min="15" max="600" step="5" value="${s.seconds}"></label>
-        <p class="muted" style="font-size:13px">Claude writes the film, checks every frame and renders it. Usually 10–30 minutes. You can keep using the app.</p>
+        <p class="muted" style="font-size:13px">The AI designs the scenes; the studio records the voice, checks every frame and renders the film. Usually 10–30 minutes. You can keep using the app.</p>
         <div class="row"><button class="btn" id="make">Make video</button></div>
       </div>
     </div>`);
@@ -125,7 +125,7 @@ async function openProject(pid) {
       </div>
     </div>`);
   if ($("#chgGo")) $("#chgGo").onclick = async () => {
-    try { await api(`/api/projects/${pid}/change`, { note: $("#chg").value }); openProject(pid); toast("Claude is making the changes."); } catch (e) { toast(e.message); }
+    try { await api(`/api/projects/${pid}/change`, { note: $("#chg").value }); openProject(pid); toast("Making the changes."); } catch (e) { toast(e.message); }
   };
   if ($("#openF")) $("#openF").onclick = () => api(`/api/projects/${pid}/open`, {});
   if ($("#stop")) $("#stop").onclick = async () => { await api(`/api/projects/${pid}/cancel`, {}); toast("Stopping…"); };
@@ -156,7 +156,7 @@ async function renderConnect() {
   const boxes = $$(".connect").filter(b => b.offsetParent !== null);
   if (!boxes.length) return;
   const [ais, c] = await Promise.all([api("/api/ais"), api("/api/connect")]);
-  const cur = ais.find(a => a.selected) || ais[0];
+  const cur = ais.find(a => a.selected) || { id: "" };
   let models = null;
   if (cur.id === "opencode" && cur.installed) models = await api("/api/ai/models").catch(() => ({ models: [], current: "" }));
   const picker = `<div class="ais">${ais.map(a => `<button class="ai ${a.selected ? "on" : ""}" data-act="pick" data-ai="${a.id}">
@@ -166,7 +166,8 @@ async function renderConnect() {
       <label>If it shows you a code, paste it here <div class="row" style="margin-top:6px"><input type="text" class="codeIn" placeholder="Code"><button class="btn" data-act="code">Send</button></div></label>`
     : `<button class="btn" data-act="${act}" ${c.installed === false ? "disabled title='Install first'" : ""}>Sign in with ${who}</button>`;
   let body = "";
-  if (cur.installing) body = `<div class="linked"><span class="muted">Installing ${esc(cur.name)}… (about a minute)</span></div>`;
+  if (!cur.id) body = `<p class="muted" style="margin-top:12px">Pick one above. It's set up inside the studio, separate from anything else on this Mac.</p>`;
+  else if (cur.installing) body = `<div class="linked"><span class="muted">Installing ${esc(cur.name)}… (about a minute)</span></div>`;
   else if (cur.problem) body = `<p class="bad">Couldn't install ${esc(cur.name)}: ${esc(cur.problem)}</p><button class="btn" data-act="pick" data-ai="${cur.id}">Try again</button>`;
   else if (cur.id === "claude") body = (c.ok && !S.switching) ? `
     <div class="linked"><div><b class="ok">✓ ${c.mode === "apikey" ? "API key" : "Claude plan"}</b> <span class="muted">${esc(c.detail)}</span></div>
@@ -235,7 +236,7 @@ async function loadStart(quiet) {
   $("#installBtn").hidden = installed; $("#installBtn").disabled = r.setup.running;
   $("#installBtn").textContent = r.setup.running ? "Installing…" : r.setup.error ? "Try again" : "Install";
   $("#stepInstall").classList.toggle("done", installed);
-  $("#stepConnect").classList.toggle("locked", !r.items.find(i => i.id === "claude").ok);
+  $("#stepConnect").classList.toggle("locked", !installed);
   $("#stepConnect").classList.toggle("done", conn.ok);
   $("#startGo").disabled = !(installed && conn.ok);
   if (!quiet) renderConnect();
@@ -251,18 +252,19 @@ const money = x => "$" + Number(x || 0).toFixed(2);
 async function loadUsage() {
   const u = await api("/api/usage");
   const plan = u.ai === "claude" && u.mode === "subscription";
-  const stat = (k, t) => `<div class="stat"><div class="k">${k}</div><div class="v">${money(t.cost)}</div><div class="d">${t.runs} run${t.runs === 1 ? "" : "s"} · ${n0(t.tokens)} tokens · ${t.minutes} min of Claude time</div></div>`;
+  const stat = (k, t) => `<div class="stat"><div class="k">${k}</div><div class="v">${money(t.cost)}</div><div class="d">${t.runs} run${t.runs === 1 ? "" : "s"} · ${n0(t.tokens)} tokens · ${t.minutes} min of AI time</div></div>`;
   $("#usageBody").innerHTML = `
     <div class="note">${plan
       ? `You're on your <b>Claude plan</b>, so you aren't billed these amounts: they show what the same work would cost on the API, to compare videos. Your plan's own limits are at <a href="https://claude.ai/settings/usage" target="_blank" rel="noopener">claude.ai › Settings › Usage</a>.`
       : u.ai === "claude" ? `You're using an <b>API key</b>: these are the amounts Anthropic charges for each run (as Claude Code reports them).`
-      : `Free models and ChatGPT sign-ins show tokens and time; their cost shows as $0.00 because you aren't billed per run.`}</div>
+      : u.ai ? `Free models and ChatGPT sign-ins show tokens and time; their cost shows as $0.00 because you aren't billed per run.`
+      : `Pick an AI in Settings to start. Each run will show here with what it used.`}</div>
     <div class="stats">${stat("Today", u.today)}${stat("This month", u.month)}${stat("All time", u.all)}</div>
     <div class="panel" style="max-width:none">
       <h2>Every run</h2>
       ${u.rows.length ? `<table class="use"><thead><tr><th>When</th><th>Video</th><th>Run</th><th>AI</th><th class="n">Cost</th><th class="n">Tokens in</th><th class="n">Tokens out</th><th class="n">Cached</th><th class="n">Steps</th><th class="n">Minutes</th></tr></thead><tbody>
-        ${u.rows.map(r => `<tr><td>${esc(r.at)}</td><td>${esc(r.title)}</td><td>${r.kind === "make" ? "New video" : "Changes"}${r.ok ? "" : " <span class='bad'>(failed)</span>"}</td><td>${esc({ claude: r.mode === "apikey" ? "Claude · key" : "Claude · plan", codex: "ChatGPT", opencode: "OpenCode free" }[r.ai || "claude"])}</td><td class="n">${money(r.cost)}</td><td class="n">${n0(r.input + r.cacheWrite)}</td><td class="n">${n0(r.output)}</td><td class="n">${n0(r.cacheRead)}</td><td class="n">${r.turns}</td><td class="n">${r.minutes}</td></tr>`).join("")}
-      </tbody></table>` : `<div class="empty">Nothing yet. Each video you make shows up here with what Claude used.</div>`}
+        ${u.rows.map(r => `<tr><td>${esc(r.at)}</td><td>${esc(r.title)}</td><td>${r.kind === "make" ? "New video" : "Changes"}${r.ok ? "" : " <span class='bad'>(failed)</span>"}</td><td>${esc({ claude: r.mode === "apikey" ? "Claude · key" : "Claude · plan", codex: "ChatGPT", opencode: "OpenCode free" }[r.ai] || "—")}</td><td class="n">${money(r.cost)}</td><td class="n">${n0(r.input + r.cacheWrite)}</td><td class="n">${n0(r.output)}</td><td class="n">${n0(r.cacheRead)}</td><td class="n">${r.turns}</td><td class="n">${r.minutes}</td></tr>`).join("")}
+      </tbody></table>` : `<div class="empty">Nothing yet. Each video you make shows up here with what the AI used.</div>`}
     </div>`;
 }
 
@@ -276,7 +278,9 @@ async function loadSettings() {
   $("#defVoice").innerHTML = S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("");
   $("#defAspect").value = s.aspect; $("#defSeconds").value = s.seconds; $("#libDir").value = s.library;
   const a = await api("/api/app");
-  $("#loginRow").hidden = !a.mac; $("#atLogin").checked = a.openAtLogin; $("#appVer").textContent = a.version ? "v" + a.version : "";
+  $("#appVer").textContent = a.version ? "v" + a.version : "";
+  $("#modelRow").hidden = s.ai !== "claude";
+  $("#removeRow").hidden = !native;
 }
 async function saveSettings(extra) { await api("/api/settings", extra); S.settings = (await api("/api/state")).settings; }
 
@@ -316,8 +320,13 @@ $("#installBtn").onclick = async () => { await api("/api/setup", {}); S._wasRunn
 $("#setupBtn").onclick = async () => { await api("/api/setup", {}); tab("start"); };
 $("#startGo").onclick = async () => { await boot(); tab("gallery"); };
 $("#model").onchange = e => saveSettings({ model: e.target.value });
-$("#atLogin").onchange = async e => { try { await api("/api/app/login-item", { on: e.target.checked }); toast(e.target.checked ? "It will start when you log in." : "Won't start at login."); } catch (err) { toast(err.message); e.target.checked = !e.target.checked; } };
+// In the Mac app, Quit and Remove go through the app itself (it stops the studio, and can clear everything)
+const native = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.studio);
+$("#removeBtn").onclick = () => { if (native) window.webkit.messageHandlers.studio.postMessage("uninstall"); };
+// the studio stops by itself when nothing has been heard from the app or this page for a while
+setInterval(() => { fetch("/api/app/beat", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {}); }, 20000);
 $("#quitBtn").onclick = async () => {
+  if (native) return window.webkit.messageHandlers.studio.postMessage("quit");
   try { await api("/api/app/quit", {}); }
   catch (e) { if (!confirm("A video is being made. Quit anyway? It will stop.")) return; await api("/api/app/quit", { force: true }).catch(() => {}); }
   document.body.innerHTML = '<div class="empty" style="padding-top:120px"><h2>The studio has stopped.</h2><p>Open GRIT Film Studio again to start it.</p></div>';

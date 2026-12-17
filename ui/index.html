@@ -32,7 +32,7 @@
         <button id="installBtn" class="btn">Install</button>
       </div>
       <div class="panel step" id="stepConnect">
-        <div class="stephead"><span class="num">2</span><div><h2>Connect an AI</h2><p class="muted">The AI writes and checks each film. Claude makes the best ones; the others are free to try.</p></div></div>
+        <div class="stephead"><span class="num">2</span><div><h2>Connect an AI</h2><p class="muted">Pick the AI that writes your films. Use your own sign-in or key, or a free model.</p></div></div>
         <div class="connect"></div>
       </div>
       <div class="row"><button id="startGo" class="btn" disabled>Start making videos →</button></div>
@@ -60,7 +60,7 @@
     <div class="panel">
       <h2>AI</h2>
       <div class="connect"></div>
-      <label>Claude model
+      <label id="modelRow" hidden>Claude model
         <select id="model"><option value="">Claude Code's default</option><option value="opus">Opus (best films)</option><option value="sonnet">Sonnet (faster, cheaper)</option></select>
       </label>
     </div>
@@ -73,10 +73,13 @@
       <button id="saveDefaults" class="btn">Save</button>
     </div>
     <div class="panel">
-      <h2>Keep running</h2>
-      <p class="muted">Closing the window doesn't stop the studio: videos keep being made in the background. Open the app again to see them.</p>
-      <label class="radio" id="loginRow"><input type="checkbox" id="atLogin"> <b>Start when I log in to my Mac</b> <span class="muted">runs in the background, no window</span></label>
-      <div class="row"><button id="quitBtn" class="btn ghost">Quit the studio</button></div>
+      <h2>This Mac</h2>
+      <p class="muted">Closing the window keeps the studio open in the Dock. Quitting stops it; if a video is still being made, you can let it finish first.</p>
+      <div class="row"><button id="quitBtn" class="btn ghost">Quit GRIT Film Studio</button></div>
+      <div id="removeRow" hidden>
+        <p class="muted" style="margin-top:18px">Remove the studio and everything it saved on this Mac: AI sign-ins, keys, settings, history and its tools. Your finished videos stay unless you choose to remove them too.</p>
+        <div class="row"><button id="removeBtn" class="btn ghost">Remove from this Mac…</button></div>
+      </div>
     </div>
     <div class="panel">
       <div class="about"><svg class="logo" viewBox="0 0 1483 399" role="img" aria-label="GRIT"><path fill="currentColor" fill-rule="evenodd" d="M1069 0 L1120 61 L1246 62 L1246 399 L1306 399 L1306 63 L1432 61 L1483 0Z M962 0 L961 399 L1022 399 L1023 0Z M481 0 L619 121 L591 61 L829 62 L525 248 L525 399 L586 354 L586 283 L665 234 L819 399 L901 399 L720 203 L891 96 L890 0Z M439 0 L382 0 L0 209 L350 399 L439 399 L438 176 L318 176 L260 208 L315 237 L378 238 L377 343 L127 208 L377 73 L379 114 L439 61Z"/></svg><div><b>GRIT Film Studio</b> <span class="muted" id="appVer"></span><br><span class="muted">Developed by GRIT Technologies FZE LLC, UAE. Styles and rendering from the open-source explainer-video engine (MIT).</span></div></div>

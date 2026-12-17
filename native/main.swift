@@ -1,7 +1,8 @@
 // GRIT Film Studio: the native Mac window.
 // A small AppKit app around Apple's own WebKit. It starts the studio (a local Python server) through start.sh,
 // waits until it answers, then shows it in a real Mac window with a Dock icon, menus and Cmd+Q.
-// Closing the window or quitting leaves the studio server running, so videos keep being made in the background.
+// The studio runs only while the app is open (or finishing a video you chose to keep making). Quitting stops it.
+// A deleted and reinstalled app starts brand new; Settings › Remove from this Mac clears everything.
 import Cocoa
 import WebKit
 import Darwin
@@ -10,15 +11,23 @@ let port = ProcessInfo.processInfo.environment["FILM_STUDIO_PORT"] ?? "8795"
 let home = URL(string: "http://127.0.0.1:\(port)/")!
 let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+let dataDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".grit-film-studio")
+let installMark = dataDir.appendingPathComponent("install.bookmark")
+let keychainService = "GRIT Film Studio"
+let defaultVideos = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Movies/GRIT Film Studio")
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var web: WKWebView!
     var started = false
+    var beat: Timer?
+    var quitting = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        if offerMoveToApplications() { return }
+        if ProcessInfo.processInfo.environment["FILM_STUDIO_NO_MOVE"] == nil, offerMoveToApplications() { return }
         buildMenu()
         let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "studio")       // Quit and Remove from this Mac, from the page
         config.websiteDataStore = .default()                      // keeps the theme choice (localStorage)
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -43,7 +52,167 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.activate(ignoringOtherApps: true)
 
         web.loadHTMLString(loadingPage("Opening GRIT Film Studio…"), baseURL: nil)
-        startStudio()
+        prepareInstall {
+            self.startStudio()
+            self.beat = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in self.heartbeat() }
+        }
+    }
+
+    // ---------------------------------------------------------------- a deleted and reinstalled app starts brand new
+    // The app remembers which copy of itself was opened last (a Finder bookmark follows the app when it's moved).
+    // If that copy has since gone to the Bin or been deleted, this is a reinstall: everything the studio saved is
+    // cleared first (sign-ins, keys, settings, history, tools, window data). Finished videos in Movies stay.
+    // A new version opened while the old copy is still installed (an update) keeps everything.
+    func prepareInstall(_ done: @escaping () -> Void) {
+        let me = originalURL(Bundle.main.bundleURL)
+        var fresh = false
+        if let d = try? Data(contentsOf: installMark) {
+            var stale = false
+            if let prev = try? URL(resolvingBookmarkData: d, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale) {
+                if prev.standardizedFileURL.path.contains("/.Trash/") { fresh = true }
+            } else {
+                fresh = true                                          // the copy opened last no longer exists
+            }
+        } else if FileManager.default.fileExists(atPath: dataDir.path) {
+            fresh = true                                              // left by a removed copy or an older version
+        }
+        let finish = {
+            try? FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+            if let b = try? me.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                try? b.write(to: installMark)
+            }
+            done()
+        }
+        if fresh { clearEverything(alsoVideos: false) { finish() } } else { finish() }
+    }
+
+    // Everything the studio keeps on this Mac, except your finished videos (unless asked).
+    func clearEverything(alsoVideos: Bool, _ done: @escaping () -> Void) {
+        DispatchQueue.global().async {
+            self.stopServer()
+            var videos = defaultVideos
+            if let d = try? Data(contentsOf: dataDir.appendingPathComponent("settings.json")),
+               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let lib = o["library"] as? String, !lib.isEmpty {
+                videos = URL(fileURLWithPath: (lib as NSString).expandingTildeInPath)
+            }
+            try? FileManager.default.removeItem(at: dataDir)
+            for _ in 0..<30 {                                         // every key the studio saved in the Keychain
+                if self.run("/usr/bin/security", ["delete-generic-password", "-s", keychainService]) != 0 { break }
+            }
+            let agent = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/LaunchAgents/io.grittech.filmstudio.plist")
+            if FileManager.default.fileExists(atPath: agent.path) {   // older versions' "start at login"
+                _ = self.run("/bin/launchctl", ["unload", agent.path])
+                try? FileManager.default.removeItem(at: agent)
+            }
+            if alsoVideos, FileManager.default.fileExists(atPath: videos.path) {
+                try? FileManager.default.trashItem(at: videos, resultingItemURL: nil)
+            }
+            DispatchQueue.main.async {
+                if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+                WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { done() }
+            }
+        }
+    }
+
+    // Stop any studio that is running (this version or an older one).
+    func stopServer() {
+        _ = http("POST", "api/app/quit", "{\"force\": true}")
+        for _ in 0..<20 { if pingVersion() == nil { return }; Thread.sleep(forTimeInterval: 0.25) }
+        let p = Process(); let out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof"); p.arguments = ["-ti", "tcp:\(port)", "-sTCP:LISTEN"]
+        p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        try? p.run(); p.waitUntilExit()
+        let pids = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        for pid in pids.split(separator: "\n") {
+            let q = Process(); let o = Pipe()
+            q.executableURL = URL(fileURLWithPath: "/bin/ps"); q.arguments = ["-o", "command=", "-p", String(pid)]
+            q.standardOutput = o; try? q.run(); q.waitUntilExit()
+            let cmd = String(data: o.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            if cmd.contains(".grit-film-studio") || cmd.contains("GRIT Film Studio"), let n = Int32(pid) { kill(n, SIGKILL) }
+        }
+    }
+
+    // ---------------------------------------------------------------- the studio lives only while the app does
+    func heartbeat() {
+        // Deleted while open (moved to the Bin): stop everything and quit; the next install starts fresh.
+        if let d = try? Data(contentsOf: installMark) {
+            var stale = false
+            if let now = try? URL(resolvingBookmarkData: d, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+               now.standardizedFileURL.path.contains("/.Trash/") {
+                quitting = true
+                DispatchQueue.global().async { self.stopServer(); DispatchQueue.main.async { NSApp.terminate(nil) } }
+                return
+            }
+        }
+        DispatchQueue.global().async { _ = self.http("POST", "api/app/beat", "{}") }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if quitting { return .terminateNow }
+        var making = false
+        if let d = http("GET", "api/busy", nil), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            making = (o["making"] as? Bool) ?? false
+        }
+        if making {
+            let a = NSAlert()
+            a.messageText = "A video is still being made"
+            a.informativeText = "Keep making it in the background? It stops by itself when the video is finished."
+            a.addButton(withTitle: "Keep Making It")
+            a.addButton(withTitle: "Stop It and Quit")
+            a.addButton(withTitle: "Cancel")
+            switch a.runModal() {
+            case .alertFirstButtonReturn: return .terminateNow        // the studio finishes, then stops (no window → no heartbeat)
+            case .alertSecondButtonReturn: _ = http("POST", "api/app/quit", "{\"force\": true}"); return .terminateNow
+            default: return .terminateCancel
+            }
+        }
+        _ = http("POST", "api/app/quit", "{\"force\": true}")
+        return .terminateNow
+    }
+
+    // ---------------------------------------------------------------- from the page: Quit, Remove from this Mac
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let what = message.body as? String else { return }
+        if what == "quit" { NSApp.terminate(nil) }
+        if what == "uninstall" { uninstall() }
+    }
+
+    func uninstall() {
+        let a = NSAlert()
+        a.messageText = "Remove GRIT Film Studio from this Mac?"
+        a.informativeText = "This deletes everything the studio saved: AI sign-ins, keys in your Keychain, settings, history and its tools. The app goes to the Bin."
+        let box = NSButton(checkboxWithTitle: "Also move my finished videos (Movies › GRIT Film Studio) to the Bin", target: nil, action: nil)
+        a.accessoryView = box
+        a.addButton(withTitle: "Remove")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        quitting = true
+        beat?.invalidate()
+        web.loadHTMLString(loadingPage("Removing GRIT Film Studio…"), baseURL: nil)
+        clearEverything(alsoVideos: box.state == .on) {
+            try? FileManager.default.trashItem(at: self.originalURL(Bundle.main.bundleURL), resultingItemURL: nil)
+            NSApp.terminate(nil)
+        }
+    }
+
+    @discardableResult
+    func http(_ method: String, _ path: String, _ body: String?) -> Data? {
+        var result: Data? = nil
+        let sem = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: home.appendingPathComponent(path))
+        req.httpMethod = method
+        req.timeoutInterval = 3
+        if let b = body {
+            req.httpBody = b.data(using: .utf8)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("http://127.0.0.1:\(port)", forHTTPHeaderField: "Origin")
+        }
+        URLSession.shared.dataTask(with: req) { d, r, _ in
+            if (r as? HTTPURLResponse)?.statusCode == 200 { result = d }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 4)
+        return result
     }
 
     // Re-open the window when the Dock icon is clicked after it was closed.
@@ -122,6 +291,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if r != .alertFirstButtonReturn { return false }
         let dest = apps.appendingPathComponent(here.lastPathComponent)
         let fm = FileManager.default
+        // An update (the copy opened last is still installed) keeps everything; remember that before replacing it.
+        var update = false
+        if let d = try? Data(contentsOf: installMark) {
+            var stale = false
+            if let prev = try? URL(resolvingBookmarkData: d, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+               !prev.standardizedFileURL.path.contains("/.Trash/") { update = true }
+        }
         do {
             if fm.fileExists(atPath: dest.path) {              // an older copy: to the Bin (recoverable), not deleted
                 stopRunningCopies(at: dest)
@@ -135,7 +311,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             e.runModal()
             return false
         }
-        run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dest.path])
+        _ = run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", dest.path])
+        if update, let b = try? dest.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try? b.write(to: installMark)
+        }
         let o = Process()
         o.executableURL = URL(fileURLWithPath: "/bin/sh")
         o.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", dest.path]
@@ -162,12 +341,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    func run(_ path: String, _ args: [String]) {
+    @discardableResult
+    func run(_ path: String, _ args: [String]) -> Int32 {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        try? p.run()
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
         p.waitUntilExit()
+        return p.terminationStatus
     }
 
     func open() {

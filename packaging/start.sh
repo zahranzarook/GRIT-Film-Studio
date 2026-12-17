@@ -20,13 +20,10 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 ok() { "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' >/dev/null 2>&1; }
 
+# Always the studio's own Python (downloaded once into its folder), never one already on this Mac,
+# so a different or broken Python elsewhere can't change how the studio behaves.
 PY=""
-for c in "$DATA/tools/python/bin/python3" /opt/homebrew/bin/python3 /usr/local/bin/python3 \
-         /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
-  if [ -x "$c" ] && ok "$c"; then PY="$c"; break; fi
-done
-# Apple's own python3 only when the developer tools are installed (otherwise macOS asks to install them).
-if [ -z "$PY" ] && xcode-select -p >/dev/null 2>&1 && ok /usr/bin/python3; then PY=/usr/bin/python3; fi
+if [ -x "$DATA/tools/python/bin/python3" ] && ok "$DATA/tools/python/bin/python3"; then PY="$DATA/tools/python/bin/python3"; fi
 
 if [ -z "$PY" ]; then
   osascript -e 'display notification "Getting ready for the first time. This takes about a minute." with title "GRIT Film Studio"'

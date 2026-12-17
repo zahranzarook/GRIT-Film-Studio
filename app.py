@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.5.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -49,7 +49,7 @@ VOICES = [  # edge-tts voices (natural, need internet); the engine falls back to
 ]
 DEFAULTS = {"library": os.path.expanduser("~/Movies/GRIT Film Studio"), "connection": "subscription", "model": "",
             "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45,
-            "ai": "claude", "ocModel": "opencode/big-pickle", "codexModel": ""}
+            "ai": "", "ocModel": "opencode/big-pickle", "codexModel": ""}
 
 # The AIs that can make films. Each must work on its own: write files, run the render, look at frames, fix problems.
 AIS = [
@@ -86,7 +86,9 @@ def settings():
 
 
 def projects_file():
-    return os.path.join(settings()["library"], "projects.json")
+    """The video list is the studio's own data (a fresh install starts with an empty list). Finished films are copied
+    to the videos folder (Movies › GRIT Film Studio) and stay there."""
+    return os.path.join(HOME, "projects.json")
 
 
 LOCK = threading.Lock()
@@ -163,18 +165,11 @@ PKGS = os.path.join(TOOLS, "pkgs")
 BROWSERS = os.path.join(TOOLS, "browsers")
 NODE_VERSION = "22.12.0"
 ENGINE_TARBALL = "https://codeload.github.com/doorlessai/explainer-video/tar.gz/" + ENGINE_COMMIT
-FRESH = os.environ.get("FILM_STUDIO_FRESH") == "1"  # tests: ignore Node/Claude already on this computer
-
-
 def which(cmd):
+    """Only the studio's own copy (~/.grit-film-studio/tools/bin). Programs already on the computer (its Node, Python,
+    Chrome, Claude Code, Codex…) are never used, so nothing from outside the studio leaks in."""
     own = os.path.join(BIN, cmd)
-    if os.path.exists(own):
-        return own
-    if FRESH and cmd in ("node", "npm", "npx", "claude"):
-        return None
-    return shutil.which(cmd) or next((p for p in ("/opt/homebrew/bin/" + cmd, "/usr/local/bin/" + cmd,
-                                                   os.path.expanduser("~/.local/bin/" + cmd), os.path.expanduser("~/.claude/local/" + cmd))
-                                      if os.path.exists(p)), None)
+    return own if os.path.exists(own) else None
 
 
 AI_HOME = os.path.join(HOME, "ai")  # the studio's own sign-ins, separate from any already on this computer
@@ -213,16 +208,24 @@ def run_ok(cmd, timeout=20):
 
 
 def chrome_path():
-    for p in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium",
-              "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"):
-        if os.path.exists(p):
-            return p
-    import glob
-    own = sorted(glob.glob(os.path.join(BROWSERS, "chromium-*", "chrome-mac*", "Chromium.app", "Contents", "MacOS", "Chromium")) +
-                 glob.glob(os.path.join(BROWSERS, "chromium-*", "chrome-linux*", "chrome")))
-    if own:
-        return own[-1]
-    return which("google-chrome") or which("chromium") or os.environ.get("CHROME_PATH")
+    """The studio's own browser for rendering (downloaded by Install), never the Chrome on this computer.
+    Asks the engine's Playwright where its browser is, so a change in its folder names can't break rendering."""
+    return cached("chrome-path", 600, _chrome_path)
+
+
+def _chrome_path():
+    node = which("node")
+    pw = os.path.join(ENGINE, "node_modules", "playwright-core")
+    if not node or not os.path.isdir(pw):
+        return None
+    env = dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=BROWSERS)
+    try:
+        r = subprocess.run([node, "-e", "process.stdout.write(require(process.argv[1]).chromium.executablePath())", pw],
+                           capture_output=True, text=True, timeout=30, env=env)
+        p = r.stdout.strip()
+    except Exception:  # noqa: BLE001
+        return None
+    return p if p and os.path.exists(p) else None
 
 
 def link(target, name):
@@ -346,7 +349,7 @@ def _claude_status():
 
 
 STEPS = [("node", "Node.js"), ("ffmpeg", "ffmpeg (video tools)"), ("engine", "Video engine (132 styles)"),
-         ("chrome", "Browser for rendering"), ("voice", "Voice & audio tools"), ("claude", "Claude Code")]
+         ("chrome", "Browser for rendering"), ("voice", "Voice & audio tools")]  # the AI is installed when you pick it
 
 
 def step_ok(sid):
@@ -364,8 +367,6 @@ def _step_ok(sid):
         return bool(chrome_path())
     if sid == "voice":
         return py_ok()
-    if sid == "claude":
-        return bool(which("claude"))
     return False
 
 
@@ -471,24 +472,16 @@ def install_voice():
     os.makedirs(PYLIB, exist_ok=True)
     r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "numpy", "scipy", "edge-tts"],
                        capture_output=True, text=True, timeout=1800)
-    if r.returncode != 0 and "No module named pip" in r.stderr:
-        subprocess.run([sys.executable, "-m", "ensurepip", "--user"], capture_output=True)
-        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--target", PYLIB, "numpy", "scipy", "edge-tts"], capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[-400:])
 
 
-def install_claude():
-    npm_install(["@anthropic-ai/claude-code"])
-    link(os.path.join(PKGS, "node_modules", ".bin", "claude"), "claude")
-
-
 INSTALL = {"node": install_node, "ffmpeg": install_ffmpeg, "engine": install_engine, "chrome": install_chrome,
-           "voice": install_voice, "claude": install_claude}
+           "voice": install_voice}
 
 
-# ---------------------------------------------------------------- the other AIs (installed when you pick them)
-AI_PKG = {"codex": ("@openai/codex", "codex"), "opencode": ("opencode-ai", "opencode")}
+# ---------------------------------------------------------------- the AIs (each installed into the studio when you pick it)
+AI_PKG = {"claude": ("@anthropic-ai/claude-code", "claude"), "codex": ("@openai/codex", "codex"), "opencode": ("opencode-ai", "opencode")}
 AI_SETUP = {}  # ai id -> "installing" | "failed: …"
 
 
@@ -648,7 +641,11 @@ def ai_env():
 
 def connection():
     s = settings()
-    ai = s.get("ai") or "claude"
+    ai = s.get("ai") or ""
+    if not ai:
+        return {"ai": "", "mode": "", "ok": False, "installed": False, "detail": "Pick an AI"}
+    if ai == "claude" and not which("claude"):
+        return {"ai": "claude", "mode": s["connection"], "ok": False, "installed": False, "detail": "Not installed yet"}
     if ai == "codex":
         st = codex_status()
         return {"ai": ai, "mode": "chatgpt", "ok": st["loggedIn"], "installed": st["installed"],
@@ -681,7 +678,7 @@ USAGE_FILE = os.path.join(HOME, "usage.jsonl")
 def log_usage(p, job, result):
     u = result.get("usage") or {}
     s = settings()
-    ai = job.get("ai") or s.get("ai") or "claude"
+    ai = job.get("ai") or s.get("ai") or ""
     row = {"at": now(), "project": p["id"], "title": p["title"], "kind": job["kind"], "ai": ai,
            "mode": s["connection"] if ai == "claude" else ("chatgpt" if ai == "codex" else "free"),
            "cost": round(float(result.get("total_cost_usd") or 0), 4), "input": int(u.get("input_tokens") or 0),
@@ -712,7 +709,7 @@ def usage():
                 "tokens": sum(r["input"] + r["output"] + r["cacheRead"] + r["cacheWrite"] for r in rs),
                 "output": sum(r["output"] for r in rs)}
     return {"today": total([r for r in rows if r["at"].startswith(today)]), "month": total([r for r in rows if r["at"].startswith(month)]),
-            "all": total(rows), "rows": list(reversed(rows))[:300], "mode": settings()["connection"], "ai": settings().get("ai", "claude")}
+            "all": total(rows), "rows": list(reversed(rows))[:300], "mode": settings()["connection"], "ai": settings().get("ai") or ""}
 
 
 # ---------------------------------------------------------------- jobs (one at a time)
@@ -1091,7 +1088,7 @@ def run_job(job):
     p = get_project(job["project"])
     work = work_dir(p["id"])
     os.makedirs(os.path.join(work, "out"), exist_ok=True)
-    ai = p.get("ai") or settings().get("ai") or "claude"
+    ai = p.get("ai") or settings().get("ai") or ""
     job["ai"] = ai
     aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
     film = os.path.join(work, "out", "film.mp4")
@@ -1308,6 +1305,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local_only():
             return
+        SEEN["at"] = time.time()
         u = urlparse(self.path)
         path = unquote(u.path)
         if path in ("/", "/studio", "/studio/"):
@@ -1325,6 +1323,9 @@ class H(BaseHTTPRequestHandler):
                                    "steps": [{"id": k, "name": n, "state": SETUP["steps"].get(k) or ("done" if step_ok(k) else "todo")} for k, n in STEPS]}})
         if path == "/api/ping":
             return self.send(200, {"app": "grit-film-studio", "version": APP_VERSION})
+        if path == "/api/busy":
+            return self.send(200, {"busy": bool(busy()),
+                                   "making": any(j["status"] in ("queued", "working") for j in JOBS.values())})
         if path == "/api/connect":
             c = connection()
             c.update(loginRunning=LOGIN["running"], loginUrl=LOGIN["url"], loginError=LOGIN["error"])
@@ -1332,17 +1333,17 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/usage":
             return self.send(200, usage())
         if path == "/api/ais":
-            cur = settings().get("ai") or "claude"
+            cur = settings().get("ai") or ""
             out = []
             for a in AIS:
-                inst = bool(which(a["id"] if a["id"] != "claude" else "claude"))
+                inst = bool(which(AI_PKG[a["id"]][1]))
                 out.append(dict(a, selected=a["id"] == cur, installed=inst, installing=AI_SETUP.get(a["id"]) == "installing",
                                 problem=(AI_SETUP.get(a["id"]) or "")[8:] if (AI_SETUP.get(a["id"]) or "").startswith("failed") else ""))
             return self.send(200, out)
         if path == "/api/ai/models":
             return self.send(200, {"models": oc_models(), "current": settings().get("ocModel")})
         if path == "/api/app":
-            return self.send(200, {"mac": IS_MAC, "openAtLogin": os.path.exists(LOGIN_ITEM), "version": APP_VERSION})
+            return self.send(200, {"mac": IS_MAC, "version": APP_VERSION})
         if path == "/api/projects":
             out = []
             for p in projects():
@@ -1377,6 +1378,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local_only():
             return
+        SEEN["at"] = time.time()
         if self.path.startswith(("/api/key", "/api/freekey", "/api/connect", "/api/ai/")):
             bust()
         path = urlparse(self.path).path
@@ -1465,7 +1467,7 @@ class H(BaseHTTPRequestHandler):
             if settings().get("ai") == "codex":
                 if which("codex"):
                     run_ok([which("codex"), "logout"])
-            elif which("claude"):
+            elif settings().get("ai") == "claude" and which("claude"):
                 run_ok([which("claude"), "auth", "logout"])
             return self.send(200, {"ok": True})
         if path == "/api/open":  # links open in the normal browser; only these sites
@@ -1480,11 +1482,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 webbrowser.open(url)
             return self.send(200, {"ok": True})
-        if path == "/api/app/login-item":
-            try:
-                set_login_item(bool(b.get("on")))
-            except Exception as e:  # noqa: BLE001
-                return self.send(400, {"error": str(e)})
+        if path == "/api/app/beat":
             return self.send(200, {"ok": True})
         if path == "/api/app/quit":
             if any(j["status"] in ("queued", "working") for j in JOBS.values()) and not b.get("force"):
@@ -1504,14 +1502,14 @@ class H(BaseHTTPRequestHandler):
             if not script and not topic:
                 return self.send(400, {"error": "Add a script or a topic."})
             if not connection()["ok"]:
-                return self.send(400, {"error": "Connect an AI first (Settings › AI)."})
+                return self.send(400, {"error": "Pick and connect an AI first (Settings › AI)."})
             s = settings()
             p = {"id": uuid.uuid4().hex[:10], "title": slug(b.get("title") or topic or script[:40]), "style": style,
                  "aspect": b.get("aspect") if b.get("aspect") in ("9:16", "16:9") else s["aspect"],
                  "voice": b.get("voice") if b.get("voice") in dict(VOICES) else s["voice"],
                  "seconds": max(15, min(600, int(b.get("seconds") or s["seconds"]))), "script": script[:20000], "topic": topic[:2000],
                  "notes": (b.get("notes") or "")[:2000], "created": now(), "updated": now(), "status": "queued", "versions": [],
-                 "ai": s.get("ai") or "claude"}
+                 "ai": s.get("ai")}
             save_project(p)
             job = enqueue(p["id"], "make")
             return self.send(200, {"project": p["id"], "job": job["id"]})
@@ -1547,26 +1545,38 @@ class H(BaseHTTPRequestHandler):
         return self.send(404, {"error": "not found"})
 
 
-LOGIN_ITEM = os.path.expanduser("~/Library/LaunchAgents/io.grittech.filmstudio.plist")
+# Older versions could start the studio at login (a LaunchAgent). That kept a studio running after the app was
+# deleted, so it's gone: the studio runs only while the app is open (or finishing a video). Any old one is removed.
+OLD_LOGIN_ITEM = os.path.expanduser("~/Library/LaunchAgents/io.grittech.filmstudio.plist")
 
 
-def set_login_item(on):
-    """Start the studio in the background when you log in to your Mac (a per-user LaunchAgent)."""
-    if not IS_MAC:
-        raise RuntimeError("Only on a Mac.")
-    if not on:
-        subprocess.run(["launchctl", "unload", LOGIN_ITEM], capture_output=True)
-        if os.path.exists(LOGIN_ITEM):
-            os.remove(LOGIN_ITEM)
-        return
-    os.makedirs(os.path.dirname(LOGIN_ITEM), exist_ok=True)
-    args = "".join("<string>%s</string>" % x.replace("&", "&amp;").replace("<", "&lt;") for x in (sys.executable, os.path.abspath(__file__), "--no-browser"))
-    with open(LOGIN_ITEM, "w") as f:
-        f.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
-                '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>io.grittech.filmstudio</string>'
-                '<key>ProgramArguments</key><array>%s</array><key>RunAtLoad</key><true/>'
-                '<key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>\n'
-                % (args, os.path.join(HOME, "server.log"), os.path.join(HOME, "server.log")))
+def remove_old_login_item():
+    if IS_MAC and os.path.exists(OLD_LOGIN_ITEM):
+        subprocess.run(["launchctl", "unload", OLD_LOGIN_ITEM], capture_output=True)
+        try:
+            os.remove(OLD_LOGIN_ITEM)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- lifetime: the studio never outlives the app
+# The app says it's open every 15 s (and the page while it's shown). With no word for 90 s and nothing in progress
+# (a video, an install, a sign-in), the studio stops by itself. So quitting, a crash or deleting the app never
+# leaves a studio running in the background.
+SEEN = {"at": time.time()}
+IDLE_LIMIT = int(os.environ.get("FILM_STUDIO_IDLE", "90"))
+
+
+def busy():
+    return (any(j["status"] in ("queued", "working") for j in JOBS.values()) or SETUP["running"]
+            or any(v == "installing" for v in AI_SETUP.values()) or LOGIN.get("running"))
+
+
+def watchdog():
+    while True:
+        time.sleep(10)
+        if time.time() - SEEN["at"] > IDLE_LIMIT and not busy():
+            os._exit(0)
 
 
 def ping():
@@ -1643,9 +1653,9 @@ def app_copy():
 
 def launch(window=True):
     """Start the studio in the background if it isn't running (replacing an older version), then open its window.
-    The native Mac app calls this with window=False and shows the studio itself.
-    Closing the window leaves it running, so videos keep being made."""
+    The native Mac app calls this with window=False and shows the studio itself."""
     url = "http://127.0.0.1:%d/" % PORT
+    remove_old_login_item()
     running = ping()
     if running and running.get("version") != APP_VERSION:
         stop_old()
@@ -1675,6 +1685,8 @@ def main():
             p["status"], p["error"] = "stopped", "The app was closed while this was being made."
             save_project(p)
     threading.Thread(target=worker, daemon=True).start()
+    if "--no-browser" in sys.argv:  # started by the app: stop when the app is gone
+        threading.Thread(target=watchdog, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     url = "http://127.0.0.1:%d/" % PORT
     print("GRIT Film Studio is running at", url, flush=True)

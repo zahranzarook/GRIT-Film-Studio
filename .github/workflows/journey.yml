@@ -1,0 +1,33 @@
+# The whole customer journey on a real Mac: leftovers on the Mac, first open, Install, a free AI, a real video,
+# quit, reopen, update, crash, delete + reinstall, deleted while open. Run it from the Actions tab before a release.
+name: Customer journey (Mac)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  journey:
+    runs-on: macos-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app
+        run: |
+          mkdir -p build
+          swiftc -O -target arm64-apple-macos11 native/main.swift -o build/arm64
+          swiftc -O -target x86_64-apple-macos11 native/main.swift -o build/x64
+          lipo -create build/arm64 build/x64 -output build/GRITFilmStudio
+          python3 -m pip install --quiet --break-system-packages pillow 2>/dev/null || python3 -m pip install --quiet pillow
+          NATIVE_BIN=build/GRITFilmStudio NO_ZIP=1 python3 packaging/build_app.py
+          codesign --force --deep --sign - "dist/GRIT Film Studio.app"
+          echo "VER=$(python3 -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('app.py').read()).group(1))")" >> "$GITHUB_ENV"
+
+      - name: Customer journey
+        run: tests/journey.sh "$VER"
+
+      - name: Logs
+        if: always()
+        run: |
+          for f in launcher.log server.log; do echo "== $f"; tail -60 ~/.grit-film-studio/$f 2>/dev/null; done
+          cat /tmp/old.log 2>/dev/null | tail -5
