@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -508,7 +508,7 @@ def oc_config():
     """OpenCode's permissions for film work: edit files, run only the engine's tools, nothing else."""
     # OpenCode applies the LAST matching rule, so the catch-all deny goes first and the allowed commands after it.
     allow = {"*": "deny"}
-    allow.update({c: "allow" for c in ("node *", "python3 *", "ffmpeg *", "ffprobe *", "ls *", "mkdir *", "cat *", "cp *")})
+    allow.update({c: "allow" for c in ("ls *", "cat *", "head *", "grep *")})  # reading only: the studio runs the engine
     save_json(OC_CONFIG, {"$schema": "https://opencode.ai/config.json", "autoupdate": False,
                           "permission": {"edit": "allow", "bash": allow, "webfetch": "deny", "external_directory": "deny"}})
     return OC_CONFIG
@@ -713,43 +713,70 @@ def work_dir(pid):
     return os.path.join(ENGINE, "studio", pid)
 
 
-MAKE_PROMPT = """You are making a finished video with the explainer-video engine in this repository ({engine}).
-Follow the skill exactly: {engine}/skills/explainer-video/SKILL.md (read it first, and the references it points to).
+# The AI only writes files. The studio itself records the voice, checks every frame and renders the film, so any AI
+# works (Claude, ChatGPT, free models) and no AI needs to run commands on the computer.
+RULES = """RULES
+- Work only in this folder: {work} (inside the engine at {engine}, so /core/runtime/... imports work).
+- You cannot run commands and don't need to: GRIT Film Studio records the voice, checks every frame and renders the film.
+- Only create or edit the files asked for. Don't touch anything outside {work}.
+"""
+
+NARRATION_PROMPT = """You are writing the narration for a short explainer video.
+Topic: {topic}
+Creator's notes: {notes}
+Write it to {work}/narration.txt as plain spoken English: about {words} words (about {seconds} seconds read aloud).
+Open with a strong hook in the first sentence, keep it clear and true, and end with a memorable line.
+Plain text only: no headings, no stage directions, no emojis, no quotation marks around it.
+Don't invent facts, numbers or quotes; if unsure, keep claims general.
+""" + RULES
+
+SCENE_PROMPT = """You are building a finished explainer video scene with the explainer-video engine at {engine}.
+Read {engine}/skills/explainer-video/SKILL.md (Step 3 is how to author the scene) and the references it points to.
 
 THE JOB
-- Style: {style} — read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html closely.
-  Match its look, materials, palette, camera language, typography and caption treatment. Reuse its helper functions and
-  drawing code where they fit, but build NEW scenes for this script; never just retitle the demo.
-- Aspect: {aspect} ({orient}). Make it native to this aspect.
-- Target length: about {seconds} seconds.
-- Narration voice: edge-tts voice "{voice}" (pass --voice {voice} to core/audio/tts_align.py).
-{script_block}
-- Extra notes from the creator: {notes}
+- Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html closely.
+  Match its look, materials, palette, camera language, typography and caption treatment. Reuse its helper code where it
+  fits, but build NEW scenes for this narration; never just retitle the demo.
+- Aspect: {aspect} ({orient}). Make every scene native to this aspect.
+- The voice is already recorded: it is {duration:.1f} seconds long. Set the stage duration to {stage:.1f} seconds.
+- Time the scenes and on-screen words to the voice. These are the spoken lines with their start and end times (seconds):
+{cues}
+- Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds.
+- Deterministic: everything is a function of t (no Math.random, no Date.now). Draw headlines and labels with the stage's
+  text helpers so the frame check can read them. Keep every word inside the safe area, never overlapping other text.
+- Creator's notes: {notes}
 
-WORK IN THIS FOLDER ONLY: {work} (it's inside the repository, so /core/runtime imports work).
-1. Write the narration to narration.txt. Run core/audio/tts_align.py with --script-file narration.txt --voice {voice}
-   --out-wav out/voice.wav --out-json out/captions.json --out-srt out/captions.srt, so scene timing follows the real voice.
-2. Plan 4-8 acts with a new visual idea every 3.5-5 seconds and a strong first 3 seconds (see the director playbook).
-3. Write index.html (deterministic: everything a function of t; no Math.random or Date.now). Set the stage duration to the
-   voice length plus about 1 second, and set stage.meta.narration to the narration text.
-4. Run: node core/render/readcheck.mjs {rel}/index.html --aspect {aspect}. Fix every problem and run it again (at most 3 rounds).
-5. Render: node core/build-film.mjs {rel}/index.html --aspect {aspect} --out {rel}/out/film.mp4 --poster {rel}/out/poster.webp
-6. Check the result: extract 4 frames with ffmpeg (ffmpeg -ss <t> -i out/film.mp4 -frames:v 1 out/check-N.png), look at them,
-   and fix anything that looks broken, clipped, empty or off-style, then render again.
-Don't change anything outside {rel}. Don't install anything. Finish with a 2-3 line summary of the film.
-"""
+Write the scene to {work}/index.html (one file, same structure as the demo: it imports from /core/runtime/...).
+Finish with a 2-3 line summary of the film.
+""" + RULES
 
-CHANGE_PROMPT = """The creator wants changes to the video in {rel}: {note}
-Make only those changes in {rel}/index.html (and narration.txt plus the voice files if the words change — re-run
-tts_align.py and re-time the scenes). Then run the readcheck again, fix problems, and render again to the same
-{rel}/out/film.mp4 and poster. Check a few frames. Don't change anything outside {rel}. Finish with a 1-2 line summary.
-"""
+FIX_PROMPT = """GRIT Film Studio checked every frame of {work}/index.html ({aspect}) and found these problems:
+{issues}
+Fix all of them in {work}/index.html: move or resize text so nothing is clipped at the frame edges or overlaps other
+text, and make sure no frame is blank or frozen. Keep the style, the story and the timing. Only edit index.html.
+""" + RULES
+
+RENDER_FIX_PROMPT = """GRIT Film Studio couldn't render {work}/index.html. The error was:
+{error}
+Fix the cause in {work}/index.html (for example a JavaScript error, a wrong import path, or window.READY never being
+set like in the demo). Keep the style, the story and the timing. Only edit index.html.
+""" + RULES
+
+CHANGE_PROMPT = """The creator wants these changes to the video in {work}: {note}
+Make only those changes. Edit {work}/index.html, and edit {work}/narration.txt only if the spoken words must change.
+If you change the words, keep them plain spoken English (no headings or stage directions).
+""" + RULES
+
+RETIME_PROMPT = """The narration changed and GRIT Film Studio recorded the new voice: it is {duration:.1f} seconds long.
+Update {work}/index.html so the stage duration is {stage:.1f} seconds and the scenes follow these spoken lines (seconds):
+{cues}
+Keep the style. Only edit index.html.
+""" + RULES
 
 
 def claude_cmd(prompt, p, resume=None):
     s = settings()
-    tools = ",".join(["Read", "Edit", "Write", "Glob", "Grep", "Bash(node *)", "Bash(python3 *)", "Bash(ffmpeg *)", "Bash(ffprobe *)",
-                      "Bash(ls *)", "Bash(mkdir *)", "Bash(cat *)", "Bash(cp *)"])
+    tools = ",".join(["Read", "Edit", "Write", "Glob", "Grep"])  # files only: the studio runs the engine itself
     cmd = [which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
            "--permission-mode", "acceptEdits", "--allowedTools", tools]
     env = tool_env()
@@ -771,7 +798,7 @@ def other_cmd(ai, prompt, resume=None):
     env = ai_env()
     if ai == "codex":
         codex = which("codex") or "codex"
-        opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.network_access=true"]
+        opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"']
         if s.get("codexModel"):
             opts += ["-m", s["codexModel"]]
         cmd = [codex, "exec", "resume"] + opts + [resume, prompt] if resume else [codex, "exec"] + opts + [prompt]
@@ -799,8 +826,6 @@ class Acc(object):
         self.start = time.time()
 
     def final(self):
-        if self.result is not None:
-            return self.result
         return {"session_id": self.session, "total_cost_usd": round(self.cost, 4), "usage": self.tok, "num_turns": self.turns,
                 "duration_ms": int((time.time() - self.start) * 1000), "is_error": bool(self.error), "result": self.error or self.text}
 
@@ -811,8 +836,16 @@ def parse_event(ai, ev, acc):
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             acc.session = ev.get("session_id")
         if ev.get("type") == "result":
-            acc.result = ev
-        return friendly(ev) or []
+            u = ev.get("usage") or {}
+            acc.cost += float(ev.get("total_cost_usd") or 0)
+            acc.turns += int(ev.get("num_turns") or 0)
+            for k in acc.tok:
+                acc.tok[k] += int(u.get(k) or 0)
+            acc.session = ev.get("session_id") or acc.session
+            acc.text = (ev.get("result") or "").strip() or acc.text
+            if ev.get("is_error"):
+                acc.error = acc.text or "The AI stopped with an error."
+        return [("say" if k == "done" else k, t) for k, t in (friendly(ev) or [])]  # a turn's summary isn't the end of the job
     lines = []
     t = ev.get("type", "")
     if ai == "codex":
@@ -900,52 +933,22 @@ def friendly(ev):
     return None
 
 
-def run_job(job):
-    p = get_project(job["project"])
-    work = work_dir(p["id"])
-    os.makedirs(os.path.join(work, "out"), exist_ok=True)
-    rel = os.path.relpath(work, ENGINE)
-    if job["kind"] == "make":
-        script = (p.get("script") or "").strip()
-        script_block = ("- Narration (use these words exactly; you may only fix obvious typos):\n\"\"\"\n%s\n\"\"\"" % script if script else
-                        "- Topic: %s\n  Write the narration yourself first: a strong hook, clear and true, in plain spoken English, "
-                        "sized to the target length. Don't invent facts, numbers or quotes; keep claims general if unsure." % p.get("topic", ""))
-        prompt = MAKE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"],
-                                    orient="vertical 1080x1920" if p["aspect"] == "9:16" else "horizontal 1920x1080",
-                                    seconds=p["seconds"], voice=p["voice"], script_block=script_block,
-                                    notes=p.get("notes") or "none", work=work, rel=rel)
-        resume = None
-    else:
-        prompt = CHANGE_PROMPT.format(rel=rel, note=job["note"])
-        resume = p.get("session")
-        film = os.path.join(work, "out", "film.mp4")
-        if os.path.exists(film):  # keep the previous version
-            n = len(p.get("versions", [])) + 1
-            shutil.copy2(film, os.path.join(work, "out", "film-v%d.mp4" % n))
-            p.setdefault("versions", []).append({"n": n, "note": p.get("last_note", "first version"), "at": p.get("updated")})
-    p["status"], p["updated"] = "working", now()
-    if job["kind"] == "change":
-        p["last_note"] = job["note"]
-    save_project(p)
-    ai = p.get("ai") or settings().get("ai") or "claude"
-    job["ai"] = ai
+def ai_turn(job, p, prompt, acc, resume=True):
+    """One AI turn (writes files only). Streams its progress into the feed. Returns an error text, or ''."""
+    ai = job["ai"]
     aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
+    sess = p.get("session") if resume else None
     try:
-        cmd, env = claude_cmd(prompt, p, resume) if ai == "claude" else other_cmd(ai, prompt, resume)
+        cmd, env = claude_cmd(prompt, p, sess) if ai == "claude" else other_cmd(ai, prompt, sess)
     except RuntimeError as e:
-        job["log"].append(("error", str(e)))
-        finish(job, p, False, str(e))
-        return
-    job["log"].append(("tool", "Starting %s…" % aname))
+        return str(e)
     try:
         proc = subprocess.Popen(cmd, cwd=ENGINE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, bufsize=1, start_new_session=True)
     except OSError as e:
-        finish(job, p, False, "Couldn't start %s: %s" % (aname, e))
-        return
+        return "Couldn't start %s: %s" % (aname, e)
     job["proc"] = proc
-    acc = Acc()
-    saved_session = False
+    acc.error = ""
     for line in proc.stdout:
         line = line.strip()
         if not line:
@@ -957,38 +960,210 @@ def run_job(job):
         for item in parse_event(ai, ev, acc):
             job["log"].append(item)
             del job["log"][:-300]
-        if acc.session and not saved_session:
-            p["session"], saved_session = acc.session, True
+        if acc.session and acc.session != p.get("session"):
+            p["session"] = acc.session
             save_project(p)
     proc.wait()
-    result = acc.final() if (acc.result is not None or acc.turns or acc.text or acc.error or acc.session) else {}
     err = "\n".join(l for l in (proc.stderr.read() or "").splitlines()
                     if l.strip() and not l.startswith("Reading additional input from stdin")).strip()[-600:]
+    if job.get("cancelled"):
+        return "Stopped."
     if "Not logged in" in err and ai == "codex":
-        err = "ChatGPT isn't signed in. Open Settings › AI and sign in with ChatGPT."
+        return "ChatGPT isn't signed in. Open Settings › AI and sign in with ChatGPT."
+    if acc.error:
+        return acc.error
+    if proc.returncode not in (0, None) and not acc.turns and not acc.text:
+        return err or "%s stopped without an answer." % aname
+    return ""
+
+
+def run_tool(job, args, timeout=3600):
+    """Run one of the studio's own steps (voice, check, render). Returns (ok, parsed JSON or {}, error text)."""
+    env = tool_env()
+    env["ENGINE_ROOT"] = ENGINE
+    try:
+        proc = subprocess.Popen(args, cwd=ENGINE, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+    except OSError as e:
+        return False, {}, str(e)
+    job["proc"] = proc
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return False, {}, "It took too long and was stopped."
+    data = {}
+    for line in reversed((out or "").strip().splitlines()):
+        try:
+            data = json.loads(line)
+            break
+        except ValueError:
+            continue
+    ok = proc.returncode == 0
+    return ok, data, (data.get("error") or err or "").strip()[-1500:]
+
+
+def record_voice(job, p, work):
+    job["log"].append(("tool", "Recording the voice"))
+    ok, data, err = run_tool(job, [py_wrapper(), os.path.join(ENGINE, "core", "audio", "tts_align.py"), "--script-file",
+                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--out-wav", os.path.join(work, "out", "voice.wav"),
+                                   "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")])
+    if not ok:
+        return None, "Couldn't record the voice: " + err
+    if data.get("engine") == "offline-fallback":
+        job["log"].append(("tool", "No internet for the natural voice, so the Mac's own voice was used"))
+    cap = load_json(os.path.join(work, "out", "captions.json"), {})
+    p["voice_hash"] = text_hash(os.path.join(work, "narration.txt"))
+    return cap, ""
+
+
+def cue_lines(cap):
+    cues = cap.get("cues") or []
+    rows = ["  %.1f-%.1f  %s" % (float(c.get("start", 0)), float(c.get("end", 0)), (c.get("text") or "").strip()) for c in cues[:80]]
+    return "\n".join(rows) or "  (no timings: spread the scenes evenly)"
+
+
+def text_hash(path):
+    import hashlib
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha1(f.read().strip()).hexdigest()
+    except OSError:
+        return ""
+
+
+def check_and_render(job, p, work, acc):
+    """Frame check (up to 3 fix rounds), then render (one fix round on a render error). Returns an error text, or ''."""
+    html = os.path.join(work, "index.html")
+    runner = os.path.join(APP_DIR, "engine_run.mjs")
+    node = which("node") or "node"
+    for rnd in range(4):
+        job["log"].append(("tool", "Checking every frame for problems"))
+        ok, data, err = run_tool(job, [node, runner, "check", html, p["aspect"]], timeout=900)
+        if job.get("cancelled"):
+            return "Stopped."
+        if data.get("passed"):
+            job["log"].append(("tool", "Every frame passed the check"))
+            break
+        issues = data.get("issues") or ([err] if err else ["The check couldn't open the scene."])
+        if rnd == 3:
+            job["log"].append(("tool", "Some frames still have small problems; rendering anyway"))
+            break
+        job["log"].append(("tool", "Found %d problem%s; asking the AI to fix %s" % (len(issues), "" if len(issues) == 1 else "s", "it" if len(issues) == 1 else "them")))
+        e = ai_turn(job, p, FIX_PROMPT.format(work=work, engine=ENGINE, aspect=p["aspect"],
+                                              issues="\n".join("- " + str(i)[:300] for i in issues[:20])), acc)
+        if e:
+            return e
+    out_mp4, poster, voice = (os.path.join(work, "out", n) for n in ("film.mp4", "poster.webp", "voice.wav"))
+    for attempt in range(2):
+        job["log"].append(("tool", "Rendering the film (this is the longest step)"))
+        ok, data, err = run_tool(job, [node, runner, "film", html, p["aspect"], out_mp4, poster, voice if os.path.exists(voice) else "-", p["voice"]])
+        if job.get("cancelled"):
+            return "Stopped."
+        if ok and os.path.exists(out_mp4):
+            return ""
+        if attempt == 0:
+            job["log"].append(("tool", "The render hit a problem; asking the AI to fix it"))
+            e = ai_turn(job, p, RENDER_FIX_PROMPT.format(work=work, engine=ENGINE, error=(err or "unknown error")[:1200]), acc)
+            if e:
+                return e
+    return "The film couldn't be rendered: " + (err or "unknown error")[:500]
+
+
+def run_job(job):
+    p = get_project(job["project"])
+    work = work_dir(p["id"])
+    os.makedirs(os.path.join(work, "out"), exist_ok=True)
+    ai = p.get("ai") or settings().get("ai") or "claude"
+    job["ai"] = ai
+    aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
+    film = os.path.join(work, "out", "film.mp4")
+    if job["kind"] == "change" and os.path.exists(film):  # keep the previous version
+        n = len(p.get("versions", [])) + 1
+        shutil.copy2(film, os.path.join(work, "out", "film-v%d.mp4" % n))
+        p.setdefault("versions", []).append({"n": n, "note": p.get("last_note", "first version"), "at": p.get("updated")})
+        job["kept"] = n
+    p["status"], p["updated"] = "working", now()
+    if job["kind"] == "change":
+        p["last_note"] = job["note"]
+    save_project(p)
+    acc = Acc()
+    kind = job["kind"]
+    if kind == "change" and not os.path.exists(os.path.join(work, "index.html")):
+        # continuing a video that stopped before its scenes were written: pick up from there
+        kind = "make"
+        if os.path.exists(os.path.join(work, "narration.txt")) and not (p.get("script") or "").strip():
+            p["script"] = open(os.path.join(work, "narration.txt"), encoding="utf-8").read()
+        if job.get("note"):
+            p["notes"] = ((p.get("notes") or "") + " " + job["note"]).strip()
+    orient = "vertical 1080x1920" if p["aspect"] == "9:16" else "horizontal 1920x1080"
+    notes = p.get("notes") or "none"
+    job["log"].append(("tool", "Starting %s…" % aname))
+    err = ""
+    try:
+        narr = os.path.join(work, "narration.txt")
+        if kind == "make":
+            # 1. the words
+            if (p.get("script") or "").strip():
+                with open(narr, "w", encoding="utf-8") as f:
+                    f.write(p["script"].strip() + "\n")
+            else:
+                job["log"].append(("tool", "Writing the narration"))
+                err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * 2.4),
+                                                              seconds=p["seconds"], work=work, engine=ENGINE), acc, resume=False)
+                if not err and not os.path.exists(narr):
+                    err = "%s didn't write the narration." % aname
+            # 2. the voice (the studio records it, so timing is real)
+            cap = None
+            if not err:
+                cap, err = record_voice(job, p, work)
+            # 3. the scenes
+            if not err:
+                job["log"].append(("tool", "Designing the scenes"))
+                dur = float(cap.get("duration") or p["seconds"])
+                err = ai_turn(job, p, SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient, duration=dur,
+                                                          stage=dur + 1.0, cues=cue_lines(cap), notes=notes, work=work),
+                              acc, resume=bool(p.get("session")))
+                if not err and not os.path.exists(os.path.join(work, "index.html")):
+                    err = "%s didn't write the scene file." % aname
+        else:
+            before = text_hash(narr)
+            err = ai_turn(job, p, CHANGE_PROMPT.format(work=work, engine=ENGINE, note=job["note"]), acc)
+            if not err and text_hash(narr) != (p.get("voice_hash") or before):
+                cap, err = record_voice(job, p, work)
+                if not err:
+                    dur = float(cap.get("duration") or p["seconds"])
+                    err = ai_turn(job, p, RETIME_PROMPT.format(work=work, engine=ENGINE, duration=dur, stage=dur + 1.0, cues=cue_lines(cap)), acc)
+        # 4. check every frame, fix, render
+        if not err:
+            err = check_and_render(job, p, work, acc)
+    except Exception as e:  # noqa: BLE001
+        err = "Something went wrong: %s" % e
     if job.get("cancelled"):
         finish(job, p, False, "Stopped.")
         return
-    p["session"] = result.get("session_id") or p.get("session")
-    if ai != "claude" and result.get("is_error") and os.path.exists(os.path.join(work, "out", "film.mp4")) and job["kind"] == "make":
-        result["is_error"] = False  # a late hiccup after the film was rendered still counts
-    if result:
-        log_usage(p, job, result)
-    if result.get("total_cost_usd") is not None:
+    result = acc.final()
+    result["is_error"] = bool(err)
+    log_usage(p, job, result)
+    if result.get("total_cost_usd"):
         p["cost"] = round(float(p.get("cost") or 0) + float(result["total_cost_usd"]), 2)
-    film = os.path.join(work, "out", "film.mp4")
-    ok = os.path.exists(film) and not result.get("is_error")
+    ok = not err and os.path.exists(film)
+    if not ok and job.get("kept"):  # the change didn't work: the previous film stays the current one
+        p["versions"] = [v for v in p.get("versions", []) if v["n"] != job["kept"]]
+        kept = os.path.join(work, "out", "film-v%d.mp4" % job["kept"])
+        if os.path.exists(kept):
+            shutil.copy2(kept, film)
+            os.remove(kept)
     if ok:
         dest = os.path.join(settings()["library"], "%s %s" % (p["created"][:10], slug(p["title"])))
         os.makedirs(dest, exist_ok=True)
         name = slug(p["title"]) + (" v%d" % (len(p.get("versions", [])) + 1) if p.get("versions") else "") + ".mp4"
         shutil.copy2(film, os.path.join(dest, name))
-        for extra in ("narration.txt",):
-            if os.path.exists(os.path.join(work, extra)):
-                shutil.copy2(os.path.join(work, extra), os.path.join(dest, extra))
+        if os.path.exists(narr):
+            shutil.copy2(narr, os.path.join(dest, "narration.txt"))
         p["folder"], p["file"] = dest, name
-        p["summary"] = (result.get("result") or "")[:600]
-    finish(job, p, ok, "" if ok else (result.get("result") or err or "Claude stopped without a film. See the log.")[:600])
+        p["summary"] = (acc.text or "")[:600]
+    finish(job, p, ok, "" if ok else (err or "The video couldn't be finished. See the progress log.")[:600])
 
 
 def finish(job, p, ok, error):
