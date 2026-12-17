@@ -67,7 +67,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let me = originalURL(Bundle.main.bundleURL)
         var fresh = false
         var why = "same app"
-        if FileManager.default.fileExists(atPath: installMark.path) {
+        let updating = dataDir.appendingPathComponent("updating")   // left by the studio's own updater (Update now)
+        if FileManager.default.fileExists(atPath: updating.path) {
+            try? FileManager.default.removeItem(at: updating)
+            why = "updated inside the app"
+        } else if FileManager.default.fileExists(atPath: installMark.path) {
             switch previousCopy() {
             case .installed(let p): why = "previous copy still installed at " + p
             case .gone(let r): fresh = true; why = "previous copy " + r

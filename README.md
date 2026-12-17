@@ -21,6 +21,7 @@ The styles and rendering come from the open-source [explainer-video](https://git
 - **New video**: title, script or topic, notes, vertical or horizontal, voice, length. A film usually takes 10–30 minutes.
 - **My videos**: watch progress, play the film, ask for changes (every version is kept), Show in Finder. Films are saved to `~/Movies/GRIT Film Studio/`.
 - **Usage**: what the AI used for every run, plus today, this month and all-time totals: tokens, Claude time and cost. On an API key the cost is what you're charged; on a Claude plan it's what the same work would cost on the API (your plan's own limits are at claude.ai → Settings → Usage).
+- **Updates**: the studio checks for new versions by itself. When one is out you get a Mac notification and a bar in the window: **Update now** downloads it, checks it, replaces the app in place and reopens it. Sign-ins, settings, history and videos stay. Settings › Updates has **Check for updates**. (Each release publishes `latest.json` with the version, notes, zip, SHA-256 and size.)
 - **Keeps running**: closing the window doesn't stop it. Videos keep being made in the background; open the app again to see them. Settings has **Start when I log in** and **Quit the studio**.
 
 ## For developers

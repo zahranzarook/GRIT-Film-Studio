@@ -284,6 +284,63 @@ async function loadSettings() {
 }
 async function saveSettings(extra) { await api("/api/settings", extra); S.settings = (await api("/api/state")).settings; }
 
+// ---------------- updates: checked in the background, installed inside the app (your data stays)
+let updPoll = null;
+const UPD_ACTIVE = ["downloading", "installing", "restarting"];
+async function loadUpdate(force) {
+  let u;
+  try { u = await api("/api/update" + (force ? "?force=1" : "")); }
+  catch (e) { if (S.update && UPD_ACTIVE.includes(S.update.install.state)) updPoll = setTimeout(() => loadUpdate(), 1500); return; }
+  S.update = u; renderUpdate();
+  clearTimeout(updPoll);
+  updPoll = setTimeout(() => loadUpdate(), UPD_ACTIVE.includes(u.install.state) ? 1000 : 30 * 60 * 1000);
+  return u;
+}
+function updProgress(i) {
+  if (i.state !== "downloading") return "";
+  const mb = n => (n / 1048576).toFixed(1) + " MB";
+  return i.total ? Math.min(99, Math.round(100 * i.done / i.total)) + "% (" + mb(i.done) + " of " + mb(i.total) + ")" : mb(i.done);
+}
+function updLine(u, inBar) {
+  const i = u.install, v = esc(u.latest);
+  if (i.state === "downloading") return `<b>Downloading version ${v}…</b> <span class="muted">${updProgress(i)}</span>`;
+  if (i.state === "installing") return `<b>Installing version ${v}…</b>`;
+  if (i.state === "restarting") return `<b>Restarting with version ${v}…</b> <span class="muted">The studio reopens by itself in a few seconds.</span>`;
+  const download = u.page ? `<a href="${esc(u.page)}" data-ext>Download it</a>` : "";
+  if (i.state === "error") return `<span class="bad">${esc(i.error)}</span> <button class="btn" data-upd="install">Try again</button> ${download}`;
+  if (!u.available) return "";
+  return `<b>Version ${v} is ready.</b> ${inBar ? `<span class="muted">You have ${esc(u.current)}.</span>` : ""}
+    ${u.notes ? `<button class="btn ghost" data-upd="notes">What's new</button>` : ""}
+    ${u.canInstall ? `<button class="btn" data-upd="install">Update now</button>` : `<span class="muted">${esc(u.why)}</span> ${download}`}
+    ${inBar ? `<button class="btn ghost" data-upd="later">Later</button>` : ""}`;
+}
+function renderUpdate() {
+  const u = S.update; if (!u) return;
+  let later = ""; try { later = localStorage.getItem("grit-update-later") || ""; } catch (e) {}
+  const active = !!u.install.state, line = updLine(u, true), bar = $("#updateBar");
+  bar.hidden = !line || (!active && later === u.latest);
+  if (bar._html !== line) { bar.innerHTML = line; bar._html = line; }
+  const box = $("#updateBox");
+  const html = `<p class="muted">You have version ${esc(u.current)}. The studio checks for new versions by itself and installs them here; your sign-ins, settings and videos stay.</p>
+    ${updLine(u, false) ? `<div class="row">${updLine(u, false)}</div>` : `<div class="row"><span class="ok">✓ You're up to date.</span>
+      <button class="btn ghost" data-upd="check">Check for updates</button></div>${u.error ? `<p class="muted">${esc(u.error)}</p>` : ""}`}`;
+  if (box._html !== html) { box.innerHTML = html; box._html = html; }
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-upd]"); if (!b) return;
+  const what = b.dataset.upd, u = S.update || {};
+  try {
+    if (what === "check") { b.disabled = true; const r = await loadUpdate(true); toast(r && r.available ? "Version " + r.latest + " is ready." : (r && r.error) || "You're up to date."); }
+    if (what === "later") { try { localStorage.setItem("grit-update-later", u.latest); } catch (err) {} renderUpdate(); }
+    if (what === "notes") openSheet(`<h2>What's new in ${esc(u.latest)}</h2><div class="notes">${esc(u.notes).replace(/\n/g, "<br>")}</div>
+      ${u.canInstall ? `<div class="row"><button class="btn" data-upd="install" data-close>Update now</button></div>` : ""}`);
+    if (what === "install") {
+      if (!confirm("Update to version " + u.latest + "? The studio closes, installs it and opens again. Your sign-ins, settings and videos stay.")) return;
+      S.update = await api("/api/update/install", {}); renderUpdate(); loadUpdate();
+    }
+  } catch (err) { toast(err.message); }
+});
+
 // ---------------- wiring
 async function boot() {
   const st = await api("/api/state");
@@ -294,6 +351,7 @@ async function boot() {
   loadLibrary();
   const ready = await loadStart(true);
   if (!ready.installed || !ready.connected) tab("start");
+  loadUpdate();
 }
 document.addEventListener("click", e => {
   const t = e.target.closest("[data-tab],[data-g],[data-style],[data-use],[data-close],[data-p]");

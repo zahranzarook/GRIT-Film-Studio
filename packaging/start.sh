@@ -4,6 +4,7 @@
 # The native app shows the window itself.
 APP="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$APP/Contents/Resources/studio"
+export FILM_STUDIO_BUNDLE="$APP"   # where the app is, so the studio can update it in place
 DATA="$HOME/.grit-film-studio"
 mkdir -p "$DATA"
 LOG="$DATA/launcher.log"

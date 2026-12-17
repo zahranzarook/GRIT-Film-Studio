@@ -1,0 +1,2 @@
+• Sign in with Claude now works: once you finish in the browser, the studio shows you as signed in, with your email and plan.
+• Updates now install inside the app. When a new version is out you'll get a notification; click Update now and the studio reopens with it. Your sign-ins, settings and videos stay.

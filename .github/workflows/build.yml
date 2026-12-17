@@ -57,6 +57,40 @@ jobs:
           pgrep -fl "GRIT Film Studio" || (echo "the app isn't running"; exit 1)
           tail -20 ~/.grit-film-studio/launcher.log || true
 
+      - name: Update test (an installed copy updates itself inside the app and keeps its data)
+        run: |
+          set -x
+          PORT=8795; T="$RUNNER_TEMP/upd"; SRV="$T/srv"; mkdir -p "$T/Applications" "$SRV"
+          curl -s -m 3 -X POST -d '{"force": true}' http://127.0.0.1:$PORT/api/app/quit || true
+          osascript -e 'tell application id "io.grittech.filmstudio" to quit' || true; sleep 3
+          # the installed copy: this build, from its own Applications folder, with some data to keep
+          ditto "dist/GRIT Film Studio.app" "$T/Applications/GRIT Film Studio.app"
+          touch ~/.grit-film-studio/keep-me
+          # the "next version": same code with a higher number, served from a local latest.json
+          NEXT="$VER.1"; cp app.py "$T/app.py.orig"
+          sed -i '' "s/APP_VERSION = \"$VER\"/APP_VERSION = \"$NEXT\"/" app.py
+          NATIVE_BIN=build/GRITFilmStudio NO_ZIP=1 python packaging/build_app.py
+          codesign --force --deep --sign - "dist/GRIT Film Studio.app"
+          (cd dist && ditto -c -k --keepParent "GRIT Film Studio.app" "$SRV/next.zip")
+          cp "$T/app.py.orig" app.py
+          python -c "import hashlib,json,os,sys;z=sys.argv[1];print(json.dumps({'version':sys.argv[2],'notes':'test','download':'http://127.0.0.1:8899/next.zip','page':'','sha256':hashlib.sha256(open(z,'rb').read()).hexdigest(),'size':os.path.getsize(z)}))" "$SRV/next.zip" "$NEXT" > "$SRV/latest.json"
+          (cd "$SRV" && python -m http.server 8899 >/dev/null 2>&1 &)
+          launchctl setenv FILM_STUDIO_UPDATE_URL http://127.0.0.1:8899/latest.json
+          open "$T/Applications/GRIT Film Studio.app"
+          for i in $(seq 1 120); do curl -s -m 1 http://127.0.0.1:$PORT/api/ping | grep -q "\"version\": \"$VER\"" && break; sleep 1; done
+          curl -s "http://127.0.0.1:$PORT/api/update?force=1" | tee "$T/u.json"
+          python -c "import json,sys;u=json.load(open(sys.argv[1]));assert u['available'] and u['canInstall'], u" "$T/u.json"
+          curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:$PORT/api/update/install
+          for i in $(seq 1 180); do curl -s -m 1 http://127.0.0.1:$PORT/api/ping | grep -q "\"version\": \"$NEXT\"" && break; sleep 1; done
+          tail -30 ~/.grit-film-studio/launcher.log || true
+          curl -s http://127.0.0.1:$PORT/api/ping | grep -q "\"version\": \"$NEXT\"" || (echo "the update didn't start the new version"; exit 1)
+          /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$T/Applications/GRIT Film Studio.app/Contents/Info.plist" | grep -qx "$NEXT"
+          test -f ~/.grit-film-studio/keep-me || (echo "the update erased the studio's data"; exit 1)
+          test ! -e ~/.grit-film-studio/updating
+          pgrep -fl "GRIT Film Studio"
+          launchctl unsetenv FILM_STUDIO_UPDATE_URL
+          osascript -e 'tell application id "io.grittech.filmstudio" to quit' || true
+
       - uses: actions/upload-artifact@v4
         with:
           name: GRIT-Film-Studio-mac
@@ -68,5 +102,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"; case "$TAG" in v*) ;; *) TAG="v$VER";; esac
-          gh release create "$TAG" dist/*.zip --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" \
-            --notes "Free Mac app from GRIT Technologies (grittech.io). Not yet signed with a Developer ID: the first time, allow it in System Settings › Privacy & Security › Open Anyway."
+          # latest.json: what installed copies check for updates (.../releases/latest/download/latest.json).
+          ZIP="GRIT-Film-Studio-mac-$VER.zip"
+          python - "$VER" "$TAG" "dist/$ZIP" > dist/latest.json <<'PY'
+          import hashlib, json, os, sys
+          ver, tag, z = sys.argv[1:4]
+          base = "https://github.com/" + os.environ["GITHUB_REPOSITORY"] + "/releases"
+          print(json.dumps({"version": ver, "notes": open("packaging/whats-new.txt", encoding="utf-8").read().strip(),
+                            "download": base + "/download/" + tag + "/" + os.path.basename(z), "page": base + "/tag/" + tag,
+                            "sha256": hashlib.sha256(open(z, "rb").read()).hexdigest(), "size": os.path.getsize(z)}, indent=1))
+          PY
+          cat dist/latest.json
+          { cat packaging/whats-new.txt; echo; echo "Free Mac app from GRIT Technologies (grittech.io). Not yet signed with a Developer ID: the first time, allow it in System Settings › Privacy & Security › Open Anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
+          gh release create "$TAG" dist/*.zip dist/latest.json --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" --notes-file notes.md --latest

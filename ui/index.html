@@ -19,6 +19,7 @@
   <div class="skin" role="group" aria-label="Theme"><button data-skin="dark">Dark</button><button data-skin="light">Light</button></div>
   <button id="newBtn" class="cta">+ New video</button>
 </header>
+<div id="updateBar" class="updatebar" hidden></div>
 
 <main>
   <section id="start" class="tab">
@@ -71,6 +72,10 @@
       <label>Length (seconds) <input id="defSeconds" type="number" min="15" max="600" step="5"></label>
       <label>Videos folder <input id="libDir" type="text"></label>
       <button id="saveDefaults" class="btn">Save</button>
+    </div>
+    <div class="panel">
+      <h2>Updates</h2>
+      <div id="updateBox"><p class="muted">Checking…</p></div>
     </div>
     <div class="panel">
       <h2>This Mac</h2>

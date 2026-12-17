@@ -4,6 +4,7 @@
 # and opens its window. If the studio is already running, it just opens the window.
 APP="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$APP/Contents/Resources/studio"
+export FILM_STUDIO_BUNDLE="$APP"   # where the app is, so the studio can update it in place
 DATA="$HOME/.grit-film-studio"
 mkdir -p "$DATA"
 LOG="$DATA/launcher.log"

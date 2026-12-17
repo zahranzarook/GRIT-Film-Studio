@@ -564,6 +564,199 @@ def _oc_models():
     return out
 
 
+# ---------------------------------------------------------------- updates, inside the app (like GRIT AI Office)
+# Every release publishes latest.json next to the app (version, what's new, the zip, its SHA-256 and size).
+# The studio checks it every few hours, tells you once per version (a Mac notification and a bar in the window),
+# and on "Update now" downloads the zip, checks it, puts the new version in place of this one and reopens it.
+# Your sign-ins, keys, settings, history and videos stay: the app is replaced in the same folder.
+UPDATE_URL = os.environ.get("FILM_STUDIO_UPDATE_URL") or \
+    "https://github.com/zahranzarook/GRIT-Film-Studio/releases/latest/download/latest.json"
+UPDATE = {"checked": 0, "latest": None, "error": ""}
+INSTALL = {"state": "", "done": 0, "total": 0, "error": ""}  # state: downloading · installing · restarting · error
+BUNDLE_ID = "io.grittech.filmstudio"
+
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:4])
+
+
+def _curl():
+    return "/usr/bin/curl" if os.path.exists("/usr/bin/curl") else shutil.which("curl")
+
+
+def _download_ok(url):
+    """Only the official release downloads, or a local test server when the update address was set for a test."""
+    if url.startswith("https://github.com/zahranzarook/") or url.startswith("https://objects.githubusercontent.com/"):
+        return True
+    return bool(os.environ.get("FILM_STUDIO_UPDATE_URL")) and url.startswith(("http://127.0.0.1:", "https://"))
+
+
+def check_updates(force=False):
+    if not force and time.time() - UPDATE["checked"] < 6 * 3600:
+        return UPDATE
+    UPDATE["checked"] = time.time()
+    curl = _curl()
+    if not curl:
+        UPDATE.update(error="Couldn't check for updates on this Mac.")
+        return UPDATE
+    try:
+        r = subprocess.run([curl, "-fsSL", "--max-time", "15", "-A", "GRIT-Film-Studio/" + APP_VERSION, UPDATE_URL],
+                           capture_output=True, text=True, timeout=25)
+        if r.returncode:
+            raise RuntimeError("offline" if r.returncode in (6, 7, 28) else "no answer")
+        d = json.loads(r.stdout[:200_000])
+        if not (isinstance(d, dict) and d.get("version") and _download_ok(str(d.get("download") or ""))):
+            raise RuntimeError("unreadable answer")
+        UPDATE.update(latest=d, error="")
+    except Exception as e:  # noqa: BLE001
+        UPDATE.update(error="Couldn't check for updates (%s)." % (str(e)[:60] or "offline"))
+    notify_update()
+    return UPDATE
+
+
+def update_available():
+    d = UPDATE.get("latest")
+    return d if d and vtuple(d.get("version")) > vtuple(APP_VERSION) else None
+
+
+def notify_update():
+    """Once per new version: a Mac notification, so it's seen even with the window in the background."""
+    d = update_available()
+    if not d or not IS_MAC:
+        return
+    s = load_json(SETTINGS_FILE, {})
+    if s.get("notifiedVersion") == d["version"]:
+        return
+    s["notifiedVersion"] = d["version"]
+    save_json(SETTINGS_FILE, s)
+    msg = "Version %s is ready. Open GRIT Film Studio and click Update now." % d["version"]
+    subprocess.Popen(["osascript", "-e", 'display notification "%s" with title "GRIT Film Studio update"' % msg.replace('"', "'")],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def app_bundle():
+    """The .app this studio was opened from (start.sh says where), if it can be replaced in place."""
+    p = os.environ.get("FILM_STUDIO_BUNDLE") or ""
+    if not (IS_MAC and p.endswith(".app") and os.path.isdir(os.path.join(p, "Contents"))):
+        return ""
+    return p
+
+
+def cant_install_reason():
+    p = app_bundle()
+    if not p:
+        return "This copy can't update itself. Download the new version below."
+    if "/AppTranslocation/" in p:
+        return "Move GRIT Film Studio into Applications first (macOS runs it from a temporary place until then)."
+    if not (os.access(p, os.W_OK) and os.access(os.path.dirname(p), os.W_OK)):
+        return "This Mac account can't change the app in %s. Download the new version below." % os.path.dirname(p)
+    return ""
+
+
+def update_state():
+    d = update_available()
+    return {"current": APP_VERSION, "available": bool(d), "latest": (d or {}).get("version", ""),
+            "notes": (d or {}).get("notes", ""), "page": (d or {}).get("page", ""),
+            "canInstall": not cant_install_reason(), "why": cant_install_reason(),
+            "checked": UPDATE["checked"], "error": UPDATE["error"], "install": dict(INSTALL)}
+
+
+def install_update():
+    if INSTALL["state"] in ("downloading", "installing", "restarting"):
+        return
+    d = update_available()
+    if not d:
+        raise RuntimeError("You already have the newest version.")
+    why = cant_install_reason()
+    if why:
+        raise RuntimeError(why)
+    if any(j["status"] in ("queued", "working") for j in JOBS.values()):
+        raise RuntimeError("A video is being made. Update when it's finished.")
+    INSTALL.update(state="downloading", done=0, total=int(d.get("size") or 0), error="")
+    threading.Thread(target=_install, args=(d,), daemon=True).start()
+
+
+def _install(d):
+    import hashlib
+    import plistlib
+    try:
+        folder = os.path.join(HOME, "updates")
+        shutil.rmtree(folder, ignore_errors=True)
+        os.makedirs(folder)
+        z = os.path.join(folder, "update.zip")
+        proc = subprocess.Popen([_curl(), "-fsSL", "--retry", "3", "-A", "GRIT-Film-Studio/" + APP_VERSION, "-o", z, d["download"]],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        while proc.poll() is None:
+            INSTALL["done"] = os.path.getsize(z) if os.path.exists(z) else 0
+            time.sleep(0.4)
+        if proc.returncode:
+            raise RuntimeError("the download didn't finish (check your internet connection)")
+        INSTALL["done"] = os.path.getsize(z)
+        h = hashlib.sha256()
+        with open(z, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        if not d.get("sha256") or h.hexdigest() != str(d["sha256"]).lower():
+            raise RuntimeError("the download didn't match the published file, so it wasn't installed")
+        INSTALL["state"] = "installing"
+        new = os.path.join(folder, "new")
+        r = subprocess.run(["ditto", "-x", "-k", z, new], capture_output=True, timeout=300)
+        apps = [x for x in os.listdir(new) if x.endswith(".app")] if not r.returncode else []
+        if not apps:
+            raise RuntimeError("the download has no app inside")
+        app = os.path.join(new, apps[0])
+        info = plistlib.load(open(os.path.join(app, "Contents", "Info.plist"), "rb"))
+        if info.get("CFBundleIdentifier") != BUNDLE_ID or info.get("CFBundleShortVersionString") != d["version"]:
+            raise RuntimeError("the download isn't GRIT Film Studio %s" % d["version"])
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", app], capture_output=True, timeout=120)
+        script = _swap_script(app_bundle(), app, d["version"])
+        INSTALL["state"] = "restarting"
+        threading.Timer(1.5, lambda: subprocess.Popen(["/bin/sh", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                      stderr=subprocess.DEVNULL, start_new_session=True, cwd=HOME)).start()
+    except Exception as e:  # noqa: BLE001
+        INSTALL.update(state="error", error="Couldn't install the update: %s." % (str(e)[:160] or "unknown problem"))
+
+
+def _swap_script(dest, new, version):
+    """Runs on its own after the studio closes: quit the app, replace it in the same folder, open it again.
+    Replacing the contents (not moving the folder) keeps it the same app to macOS and to the studio, so nothing is
+    reset; the "updating" mark tells the new version this is an update, not a reinstall."""
+    q = lambda x: "'" + x.replace("'", "'\\''") + "'"
+    path = os.path.join(HOME, "updates", "swap.sh")
+    with open(path, "w") as f:
+        f.write("""#!/bin/sh
+# GRIT Film Studio update to %(ver)s: close the app, put the new version in its place, open it again.
+DEST=%(dest)s; NEW=%(new)s; DATA=%(data)s; LOG="$DATA/launcher.log"
+echo "$(date) update: installing %(ver)s into $DEST" >>"$LOG"
+touch "$DATA/updating"
+osascript -e 'tell application id "%(bid)s" to quit' >/dev/null 2>&1
+curl -s -m 3 -X POST -H 'Content-Type: application/json' -d '{"force": true}' http://127.0.0.1:%(port)d/api/app/quit >/dev/null 2>&1
+n=0; while pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1 && [ $n -lt 100 ]; do sleep 0.3; n=$((n+1)); done
+pkill -9 -f "$DEST/Contents/MacOS/" >/dev/null 2>&1
+n=0; while curl -s -m 1 http://127.0.0.1:%(port)d/api/ping 2>/dev/null | grep -q grit-film-studio && [ $n -lt 40 ]; do sleep 0.3; n=$((n+1)); done
+if rsync -a --delete "$NEW/" "$DEST/" >>"$LOG" 2>&1; then
+  echo "$(date) update: replaced in place" >>"$LOG"
+else
+  OLD="$DEST.old"; rm -rf "$OLD"
+  if mv "$DEST" "$OLD" && mv "$NEW" "$DEST"; then rm -rf "$OLD"; echo "$(date) update: swapped" >>"$LOG"
+  else [ -d "$DEST" ] || mv "$OLD" "$DEST"; echo "$(date) update: FAILED, kept the old version" >>"$LOG"; rm -f "$DATA/updating"; fi
+fi
+rm -rf %(folder)s/new %(folder)s/update.zip
+open "$DEST"
+""" % {"ver": version, "dest": q(dest), "new": q(new), "data": q(HOME), "bid": BUNDLE_ID, "port": PORT,
+       "folder": q(os.path.join(HOME, "updates"))})
+    os.chmod(path, 0o755)
+    return path
+
+
+def keep_checking():
+    """Look for a new version at start and every few hours while the studio is open."""
+    time.sleep(5)
+    while True:
+        check_updates()
+        time.sleep(3 * 3600 + 60)
+
+
 # ---------------------------------------------------------------- connecting (Claude or ChatGPT sign-in)
 LOGIN = {"proc": None, "fd": None, "url": "", "running": False, "error": "", "ai": ""}
 
@@ -1353,6 +1546,10 @@ class H(BaseHTTPRequestHandler):
             c.update(loginRunning=running and LOGIN["running"] or (running and not c.get("ok")),
                      loginUrl=LOGIN["url"], loginError=LOGIN["error"])
             return self.send(200, c)
+        if path == "/api/update":
+            if parse_qs(u.query).get("force"):
+                check_updates(force=True)
+            return self.send(200, update_state())
         if path == "/api/usage":
             return self.send(200, usage())
         if path == "/api/ais":
@@ -1507,6 +1704,12 @@ class H(BaseHTTPRequestHandler):
             else:
                 webbrowser.open(url)
             return self.send(200, {"ok": True})
+        if path == "/api/update/install":
+            try:
+                install_update()
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, {"error": str(e)})
+            return self.send(200, update_state())
         if path == "/api/app/beat":
             return self.send(200, {"ok": True})
         if path == "/api/app/quit":
@@ -1594,7 +1797,8 @@ IDLE_LIMIT = int(os.environ.get("FILM_STUDIO_IDLE", "90"))
 
 def busy():
     return (any(j["status"] in ("queued", "working") for j in JOBS.values()) or SETUP["running"]
-            or any(v == "installing" for v in AI_SETUP.values()) or LOGIN.get("running"))
+            or any(v == "installing" for v in AI_SETUP.values()) or LOGIN.get("running")
+            or INSTALL["state"] in ("downloading", "installing", "restarting"))
 
 
 def watchdog():
@@ -1710,6 +1914,7 @@ def main():
             p["status"], p["error"] = "stopped", "The app was closed while this was being made."
             save_project(p)
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=keep_checking, daemon=True).start()
     if "--no-browser" in sys.argv:  # started by the app: stop when the app is gone
         threading.Thread(target=watchdog, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
