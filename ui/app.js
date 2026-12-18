@@ -334,18 +334,14 @@ async function loadUnlock() {
   bar.innerHTML = u.unlocked ? "" : `<span>${LOCK} <b>${u.free.length} styles are free.</b> <span class="muted">Unlock all ${total}, plus every new style, for ${esc(u.price)} once.</span></span><button class="btn" data-unlock="open">Unlock all styles</button>`;
   const box = $("#unlockBox");
   if (box) box.innerHTML = u.unlocked
-    ? `<p><b class="ok">✓ All styles unlocked</b> <span class="muted">· order ${esc(u.order)}</span></p><p class="muted">Every new style is included. To unlock another of your Macs (up to 3), use this order number in Settings › Styles › Restore on that Mac.</p>`
+    ? `<p><b class="ok">✓ All styles unlocked</b> <span class="muted">· order ${esc(u.order)}</span></p><p class="muted">Every new style is included. Reinstalling on this Mac keeps it unlocked.</p>`
     : `<p class="muted">${u.free.length} styles are free. One payment of ${esc(u.price)} unlocks all ${total}, plus every new style, on this Mac. No account and no subscription.</p>
-      <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button></div>
-      ${restoreRow()}`;
+      <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button></div>`;
   const w = $("#unlockWait");
   if (w) w.innerHTML = payLine(u);
   clearTimeout(unlockPoll);
   if (u.pay.state === "waiting" && !u.unlocked) unlockPoll = setTimeout(loadUnlock, 3000);
 }
-const restoreRow = () => `<details class="restore"><summary class="muted">Already paid? Restore your purchase</summary>
-  <p class="muted">Enter the order number shown in Settings on the Mac you paid on (it starts with G).</p>
-  <div class="row" style="margin-top:6px"><input type="text" class="orderIn" placeholder="G261218-ABCD2345" autocomplete="off"><button class="btn ghost" data-unlock="restore">Restore</button></div></details>`;
 const payLine = u => u.pay.state === "waiting" ? `<div class="note"><span class="pulse"></span> <b>Finish the payment in your browser.</b> The studio unlocks by itself as soon as it goes through. <button class="btn ghost" data-unlock="buy">Open the payment page again</button></div>`
   : u.pay.error ? `<div class="note bad">${esc(u.pay.error)}</div>` : "";
 function unlockSheet(s) {
@@ -358,7 +354,6 @@ function unlockSheet(s) {
     <div class="peek">${peek.map(x => `<img src="/docs/cards/${x.id}.webp" alt="">`).join("")}</div>
     <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button><span class="muted" style="font-size:13px">Secure card payment by Ziina opens in your browser.</span></div>
     <div id="unlockWait">${payLine(u)}</div>
-    ${restoreRow()}
   </div>`);
 }
 document.addEventListener("click", async e => {
@@ -368,13 +363,7 @@ document.addEventListener("click", async e => {
   b.disabled = true;
   try {
     if (what === "buy") S.unlock = await api("/api/unlock/buy", {});
-    if (what === "restore") {
-      const v = (b.closest(".restore").querySelector(".orderIn").value || "").trim();
-      if (!v) { toast("Enter your order number."); return; }
-      S.unlock = await api("/api/unlock/restore", { order: v });
-    }
     await loadUnlock();
-    if (what === "restore") toast("Restored: all styles are unlocked.");
   } catch (err) { toast(err.message); }
   finally { b.disabled = false; }
 });

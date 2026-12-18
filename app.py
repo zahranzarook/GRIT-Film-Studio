@@ -969,18 +969,6 @@ def _wait_for_payment():
         PAY.update(state="", error="")
 
 
-def restore(order):
-    order = re.sub(r"\s+", "", str(order or "")).upper()
-    if not re.match(r"^G\d{6}-[A-Z0-9]{8}$", order):
-        raise RuntimeError("Enter the order number, for example G261218-ABCD2345.")
-    d = pay_call("/film/unlock", {"device": device_id(), "order": order})
-    if take_answer(d):
-        return
-    raise RuntimeError(d.get("error") or {"pending": "That order isn't paid yet. Finish the payment, then try again.",
-                                          "refunded": "That order was refunded.", "failed": "That payment didn't go through.",
-                                          "canceled": "That payment was cancelled."}.get(d.get("status"), "We couldn't restore that order."))
-
-
 def keep_unlock():
     """At start: restore a purchase made on this Mac before a reinstall. Every few days: notice refunds."""
     while True:
@@ -2019,9 +2007,9 @@ class H(BaseHTTPRequestHandler):
             if not SETUP["running"]:
                 threading.Thread(target=setup_all, daemon=True).start()
             return self.send(200, {"ok": True})
-        if path in ("/api/unlock/buy", "/api/unlock/restore"):
+        if path == "/api/unlock/buy":
             try:
-                buy() if path.endswith("buy") else restore(b.get("order"))
+                buy()
             except Exception as e:  # noqa: BLE001
                 return self.send(400, {"error": str(e)})
             return self.send(200, unlock_state())

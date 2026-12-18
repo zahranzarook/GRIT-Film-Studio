@@ -245,4 +245,3 @@ table.use td { padding: 9px 8px; border-bottom: 1px solid var(--line); } table.u
 .unlock .peek img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 8px; filter: blur(4px); opacity: .85; }
 .note .pulse { display: inline-block; vertical-align: middle; margin-right: 6px; }
 .note.bad { color: var(--danger); }
-.restore { margin-top: 14px; } .restore summary { cursor: pointer; } .restore .orderIn { max-width: 240px; font-family: "JetBrains Mono", monospace; }
