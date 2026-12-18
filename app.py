@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -36,6 +36,23 @@ SETTINGS_FILE = os.path.join(HOME, "settings.json")
 PORT = int(os.environ.get("FILM_STUDIO_PORT", "8795"))
 KEYCHAIN_SERVICE = "GRIT Film Studio"
 IS_MAC = sys.platform == "darwin"
+IS_WIN = os.name == "nt"
+EXE = ".exe" if IS_WIN else ""
+if IS_WIN:
+    # On Windows the studio runs without a console (pythonw.exe). Each program it starts gets a console of its own that
+    # is never shown, and everything that program starts (the engine's ffmpeg and Python) shares it, so no black
+    # windows flash up during a render. A call that sets creationflags itself (the browser window, the updater) is left as is.
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_popen(self, *a, **kw):
+        kw.pop("start_new_session", None)
+        if "creationflags" not in kw:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 0  # SW_HIDE
+            kw["creationflags"], kw["startupinfo"] = subprocess.CREATE_NEW_CONSOLE, si
+        _popen_init(self, *a, **kw)
+    subprocess.Popen.__init__ = _quiet_popen
 
 GROUPS = {
     "01-product-launch": "Products & apps", "02-viral-shorts": "Viral shorts", "03-ai-tech": "AI & tech",
@@ -49,7 +66,7 @@ VOICES = [  # edge-tts voices (natural, need internet); the engine falls back to
     ("en-GB-SoniaNeural", "Sonia · British female"), ("en-AU-WilliamNeural", "William · Australian male"),
     ("en-IN-PrabhatNeural", "Prabhat · Indian male"), ("en-IN-NeerjaNeural", "Neerja · Indian female"),
 ]
-DEFAULTS = {"library": os.path.expanduser("~/Movies/GRIT Film Studio"), "connection": "subscription", "model": "",
+DEFAULTS = {"library": os.path.expanduser("~/Videos/GRIT Film Studio" if IS_WIN else "~/Movies/GRIT Film Studio"), "connection": "subscription", "model": "",
             "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45,
             "ai": "", "ocModel": "opencode/big-pickle", "codexModel": ""}
 
@@ -115,7 +132,34 @@ def get_project(pid):
 KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_GENERATIVE_AI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 
 
+def _dpapi(data, encrypt):
+    """Windows' own encryption for the signed-in Windows account (what Credential Manager uses)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, out = BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), BLOB()
+    fn = ctypes.windll.crypt32.CryptProtectData if encrypt else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0x1, ctypes.byref(out)):  # 0x1: no UI
+        raise RuntimeError("Windows couldn't protect the key.")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(out.pbData)
+
+
+WIN_KEYS = os.path.join(HOME, "keys.json")
+
+
 def key_get(account="anthropic"):
+    if IS_WIN:
+        v = load_json(WIN_KEYS, {}).get(account)
+        try:
+            return _dpapi(base64.b64decode(v), False).decode() if v else ""
+        except Exception:  # noqa: BLE001
+            return ""
     if not IS_MAC:
         return os.environ.get(KEY_ENV[account], "")
     r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
@@ -124,6 +168,11 @@ def key_get(account="anthropic"):
 
 
 def key_set(value, account="anthropic"):
+    if IS_WIN:
+        d = load_json(WIN_KEYS, {})
+        d[account] = base64.b64encode(_dpapi(value.encode(), True)).decode()
+        save_json(WIN_KEYS, d)
+        return
     if not IS_MAC:
         raise RuntimeError("The Keychain is only on a Mac.")
     subprocess.run(["security", "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", account, "-w", value],
@@ -131,6 +180,10 @@ def key_set(value, account="anthropic"):
 
 
 def key_delete(account="anthropic"):
+    if IS_WIN:
+        d = load_json(WIN_KEYS, {})
+        if d.pop(account, None) is not None:
+            save_json(WIN_KEYS, d)
     if IS_MAC:
         subprocess.run(["security", "delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], capture_output=True)
 
@@ -167,13 +220,21 @@ PKGS = os.path.join(TOOLS, "pkgs")
 BROWSERS = os.path.join(TOOLS, "browsers")
 NODE_VERSION = "22.12.0"
 ENGINE_TARBALL = "https://codeload.github.com/doorlessai/explainer-video/tar.gz/" + ENGINE_COMMIT
+LINKS = os.path.join(BIN, "links.json")  # Windows: no symlinks without admin rights, so a list of name -> program
+
+
 def which(cmd):
     """Only the studio's own copy (~/.grit-film-studio/tools/bin). Programs already on the computer (its Node, Python,
     Chrome, Claude Code, Codex…) are never used, so nothing from outside the studio leaks in."""
+    if IS_WIN:
+        t = load_json(LINKS, {}).get(cmd)
+        return t if t and os.path.exists(t) else None
     own = os.path.join(BIN, cmd)
     return own if os.path.exists(own) else None
 
 
+# Windows: the studio runs under pythonw.exe (no console); tools get python.exe from the same folder.
+PY_EXE = os.path.join(os.path.dirname(sys.executable), "python.exe") if IS_WIN else sys.executable
 AI_HOME = os.path.join(HOME, "ai")  # the studio's own sign-ins, separate from any already on this computer
 OUTSIDE_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
                 "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY")
@@ -198,6 +259,13 @@ def tool_env():
     ch = chrome_path()
     if ch:
         env["CHROME_PATH"] = ch
+    if IS_WIN:
+        env["EXPLAINER_PYTHON"] = PY_EXE  # the engine's audio and image scripts use the studio's Python…
+        env["PYTHONPATH"] = PYLIB          # …with the packages Install put in tools/pylib
+        env["PYTHONUTF8"] = "1"
+        bash = os.path.join(TOOLS, "git", "bin", "bash.exe")
+        if os.path.exists(bash):
+            env["CLAUDE_CODE_GIT_BASH_PATH"] = bash  # Claude Code on Windows needs Git Bash
     return env
 
 
@@ -232,8 +300,24 @@ def _chrome_path():
     return p if p and os.path.exists(p) else None
 
 
+def tool(cmd):
+    """The command line that starts one of the studio's tools. On Windows a tool that is a Node script runs through the
+    studio's node.exe (never through a .cmd file, which would mangle long prompts)."""
+    p = which(cmd)
+    if not p:
+        return [cmd]
+    if IS_WIN and not p.lower().endswith(".exe"):
+        return [which("node") or "node", p]
+    return [p]
+
+
 def link(target, name):
     os.makedirs(BIN, exist_ok=True)
+    if IS_WIN:
+        d = load_json(LINKS, {})
+        d[name] = target
+        save_json(LINKS, d)
+        return
     dst = os.path.join(BIN, name)
     if os.path.lexists(dst):
         os.remove(dst)
@@ -266,6 +350,27 @@ def untar(archive, dest, strip=1):
                 continue
             m.name = "/".join(parts)
             t.extract(m, tmp)
+    shutil.rmtree(dest, ignore_errors=True)
+    os.replace(tmp, dest)
+
+
+def unzip(archive, dest, strip=1):
+    import zipfile
+    tmp = dest + ".part"
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    with zipfile.ZipFile(archive) as z:
+        for m in z.infolist():
+            parts = m.filename.replace("\\", "/").split("/")[strip:]
+            if not parts or parts == [""] or ".." in parts:
+                continue
+            out = os.path.join(tmp, *parts)
+            if m.is_dir():
+                os.makedirs(out, exist_ok=True)
+                continue
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with z.open(m) as fi, open(out, "wb") as fo:
+                shutil.copyfileobj(fi, fo)
     shutil.rmtree(dest, ignore_errors=True)
     os.replace(tmp, dest)
 
@@ -314,13 +419,15 @@ def node_ok():
 def npm_cmd():
     npm = which("npm")
     if npm:
-        return [npm]
+        return tool("npm")
     cli = os.path.join(TOOLS, "npm", "bin", "npm-cli.js")
     return [which("node"), cli] if os.path.exists(cli) else None
 
 
 def py_wrapper():
     """`python3` for the engine's audio scripts: this app's Python plus the packages in tools/pylib."""
+    if IS_WIN:
+        return PY_EXE  # tool_env() gives it PYTHONPATH=tools/pylib and tells the engine to use it
     os.makedirs(BIN, exist_ok=True)
     w = os.path.join(BIN, "python3")
     body = '#!/bin/sh\nPYTHONPATH="%s${PYTHONPATH:+:$PYTHONPATH}" exec "%s" "$@"\n' % (PYLIB, sys.executable)
@@ -340,12 +447,11 @@ def claude_status():
 
 
 def _claude_status():
-    claude = which("claude")
-    if not claude:
+    if not which("claude"):
         return {"installed": False, "loggedIn": False}
     # Whole reply: a signed-in status (email, organization, plan…) is longer than run_ok's usual 200-character cut,
     # and a cut reply isn't valid JSON, which made a successful sign-in look like "not signed in".
-    ok, out = run_ok([claude, "auth", "status", "--json"], timeout=20, limit=None)
+    ok, out = run_ok(tool("claude") + ["auth", "status", "--json"], timeout=20, limit=None)
     m = re.search(r"\{.*\}", out, re.S)
     try:
         d = json.loads(m.group(0)) if m else {}
@@ -413,6 +519,15 @@ def setup_all():
 
 
 def install_node():
+    if IS_WIN:
+        url = os.environ.get("FILM_STUDIO_NODE_ZIP") or "https://nodejs.org/dist/v{v}/node-v{v}-win-x64.zip".format(v=NODE_VERSION)
+        arc = os.path.join(TOOLS, "node.zip")
+        download(url, arc)
+        unzip(arc, os.path.join(TOOLS, "node"))
+        os.remove(arc)
+        link(os.path.join(TOOLS, "node", "node.exe"), "node")
+        link(os.path.join(TOOLS, "node", "node_modules", "npm", "bin", "npm-cli.js"), "npm")
+        return
     arch = "arm64" if os.uname().machine in ("arm64", "aarch64") else "x64"
     plat = "darwin" if IS_MAC else "linux"
     url = os.environ.get("FILM_STUDIO_NODE_TGZ") or "https://nodejs.org/dist/v{v}/node-v{v}-{p}-{a}.tar.gz".format(v=NODE_VERSION, p=plat, a=arch)
@@ -452,9 +567,9 @@ def npm_install(pkgs, cwd=None):
 def install_ffmpeg():
     npm_install(["ffmpeg-static", "@ffprobe-installer/ffprobe"])
     nm = os.path.join(PKGS, "node_modules")
-    link(os.path.join(nm, "ffmpeg-static", "ffmpeg"), "ffmpeg")
+    link(os.path.join(nm, "ffmpeg-static", "ffmpeg" + EXE), "ffmpeg")
     import glob
-    probe = glob.glob(os.path.join(nm, "@ffprobe-installer", "*", "ffprobe"))
+    probe = glob.glob(os.path.join(nm, "@ffprobe-installer", "*", "ffprobe" + EXE))
     if not probe:
         raise RuntimeError("ffprobe didn't download")
     link(probe[0], "ffprobe")
@@ -480,7 +595,7 @@ def install_chrome():
 
 def install_voice():
     os.makedirs(PYLIB, exist_ok=True)
-    r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "numpy", "scipy", "edge-tts", "pillow"],
+    r = subprocess.run([PY_EXE, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "numpy", "scipy", "edge-tts", "pillow"],
                        capture_output=True, text=True, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout)[-400:])
@@ -499,8 +614,18 @@ def install_ai(ai):
     pkg, binname = AI_PKG[ai]
     AI_SETUP[ai] = "installing"
     try:
+        if IS_WIN and ai == "claude":
+            install_git_bash()
         npm_install([pkg])
-        link(os.path.join(PKGS, "node_modules", ".bin", binname), binname)
+        if IS_WIN:
+            pdir = os.path.join(PKGS, "node_modules", *pkg.split("/"))
+            b = load_json(os.path.join(pdir, "package.json"), {}).get("bin")
+            rel = b if isinstance(b, str) else (b or {}).get(binname)
+            if not rel:
+                raise RuntimeError("%s has no program to start" % pkg)
+            link(os.path.normpath(os.path.join(pdir, rel)), binname)
+        else:
+            link(os.path.join(PKGS, "node_modules", ".bin", binname), binname)
         AI_SETUP.pop(ai, None)
         bust()
     except subprocess.CalledProcessError as e:
@@ -509,15 +634,31 @@ def install_ai(ai):
         AI_SETUP[ai] = "failed: %s" % e
 
 
+GIT_BASH_URL = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/PortableGit-2.56.1-64-bit.7z.exe"
+
+
+def install_git_bash():
+    """Claude Code on Windows runs on Git Bash: a private copy of Git for Windows in the studio's folder (no admin)."""
+    dest = os.path.join(TOOLS, "git")
+    if os.path.exists(os.path.join(dest, "bin", "bash.exe")):
+        return
+    arc = os.path.join(TOOLS, "PortableGit.exe")
+    download(os.environ.get("FILM_STUDIO_GIT_URL") or GIT_BASH_URL, arc)
+    shutil.rmtree(dest, ignore_errors=True)
+    subprocess.run([arc, "-o" + dest, "-y"], check=True, capture_output=True, timeout=1800)  # self-extracting, silent
+    os.remove(arc)
+    if not os.path.exists(os.path.join(dest, "bin", "bash.exe")):
+        raise RuntimeError("Git Bash didn't unpack")
+
+
 def codex_status():
     return cached("codex-auth", 3 if LOGIN.get("running") else 60, _codex_status)
 
 
 def _codex_status():
-    codex = which("codex")
-    if not codex:
+    if not which("codex"):
         return {"installed": False, "loggedIn": False}
-    ok, out = run_ok([codex, "login", "status"])
+    ok, out = run_ok(tool("codex") + ["login", "status"])
     return {"installed": True, "loggedIn": ok and "not logged in" not in out.lower(), "detail": out}
 
 
@@ -539,8 +680,7 @@ def oc_models():
 
 
 def _oc_models():
-    oc = which("opencode")
-    if not oc:
+    if not which("opencode"):
         return []
     out = []
     for prov in ("opencode", "google", "openrouter"):
@@ -549,7 +689,7 @@ def _oc_models():
         if prov == "openrouter" and not key_get("openrouter"):
             continue
         try:
-            r = subprocess.run([oc, "models", prov], capture_output=True, text=True, timeout=60, env=ai_env())
+            r = subprocess.run(tool("opencode") + ["models", prov], capture_output=True, text=True, timeout=60, env=ai_env())
             txt = r.stdout
         except Exception:  # noqa: BLE001
             txt = ""
@@ -638,8 +778,11 @@ def notify_update():
 
 
 def app_bundle():
-    """The .app this studio was opened from (start.sh says where), if it can be replaced in place."""
+    """The .app this studio was opened from (start.sh says where), if it can be replaced in place.
+    Windows: the folder the installer put the studio in (it holds the uninstaller)."""
     p = os.environ.get("FILM_STUDIO_BUNDLE") or ""
+    if IS_WIN:
+        return p if p and os.path.exists(os.path.join(p, "unins000.exe")) else ""
     if not (IS_MAC and p.endswith(".app") and os.path.isdir(os.path.join(p, "Contents"))):
         return ""
     return p
@@ -649,6 +792,8 @@ def cant_install_reason():
     p = app_bundle()
     if not p:
         return "This copy can't update itself. Download the new version below."
+    if IS_WIN:
+        return ""
     if "/AppTranslocation/" in p:
         return "Move GRIT Film Studio into Applications first (macOS runs it from a temporary place until then)."
     if not (os.access(p, os.W_OK) and os.access(os.path.dirname(p), os.W_OK)):
@@ -656,8 +801,17 @@ def cant_install_reason():
     return ""
 
 
-def update_state():
+def update_available_here():
+    """The newest version, with the download for this kind of computer (latest.json lists Mac and Windows)."""
     d = update_available()
+    if d and IS_WIN:
+        w = d.get("windows") or {}
+        return dict(d, **w) if _download_ok(str(w.get("download") or "")) else None
+    return d
+
+
+def update_state():
+    d = update_available_here()
     return {"current": APP_VERSION, "available": bool(d), "source": UPDATE_URL, "latest": (d or {}).get("version", ""),
             "notes": (d or {}).get("notes", ""), "page": (d or {}).get("page", ""),
             "canInstall": not cant_install_reason(), "why": cant_install_reason(),
@@ -667,7 +821,7 @@ def update_state():
 def install_update():
     if UPD_INSTALL["state"] in ("downloading", "installing", "restarting"):
         return
-    d = update_available()
+    d = update_available_here()
     if not d:
         raise RuntimeError("You already have the newest version.")
     why = cant_install_reason()
@@ -686,7 +840,7 @@ def _install(d):
         folder = os.path.join(HOME, "updates")
         shutil.rmtree(folder, ignore_errors=True)
         os.makedirs(folder)
-        z = os.path.join(folder, "update.zip")
+        z = os.path.join(folder, "setup.exe" if IS_WIN else "update.zip")
         proc = subprocess.Popen([_curl(), "-fsSL", "--retry", "3", "-A", "GRIT-Film-Studio/" + APP_VERSION, "-o", z, d["download"]],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         while proc.poll() is None:
@@ -702,6 +856,17 @@ def _install(d):
         if not d.get("sha256") or h.hexdigest() != str(d["sha256"]).lower():
             raise RuntimeError("the download didn't match the published file, so it wasn't installed")
         UPD_INSTALL["state"] = "installing"
+        if IS_WIN:
+            # The new installer runs silently into the same folder: it first waits for this studio to stop (its
+            # PrepareToInstall), replaces the files, then starts the studio again; the open window reloads itself.
+            # Settings, sign-ins, tools and videos stay. Its log: updates\setup.log.
+            print("update: running the installer for", d["version"], flush=True)
+            UPD_INSTALL["state"] = "restarting"
+            subprocess.Popen([z, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=" + os.path.join(folder, "setup.log")],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0x00000200, cwd=folder)  # CREATE_NEW_PROCESS_GROUP
+            threading.Timer(0.8, lambda: os._exit(0)).start()
+            return
         new = os.path.join(folder, "new")
         r = subprocess.run(["ditto", "-x", "-k", z, new], capture_output=True, timeout=300)
         apps = [x for x in os.listdir(new) if x.endswith(".app")] if not r.returncode else []
@@ -717,6 +882,7 @@ def _install(d):
         threading.Timer(1.5, lambda: subprocess.Popen(["/bin/sh", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                       stderr=subprocess.DEVNULL, start_new_session=True, cwd=HOME)).start()
     except Exception as e:  # noqa: BLE001
+        print("update failed:", repr(e), flush=True)
         UPD_INSTALL.update(state="error", error="Couldn't install the update: %s." % (str(e)[:160] or "unknown problem"))
 
 
@@ -858,6 +1024,14 @@ def device_id():
     """An anonymous id for this Mac: a hash of its hardware id (the hardware id itself never leaves the Mac)."""
     if "id" not in _DEVICE:
         raw = os.environ.get("FILM_STUDIO_DEVICE_SEED", "")
+        if not raw and IS_WIN:
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+                                    winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+                    raw = winreg.QueryValueEx(k, "MachineGuid")[0]
+            except OSError:
+                raw = ""
         if not raw and IS_MAC:
             r = run_ok(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], limit=None)
             m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', r[1] if r else "")
@@ -944,10 +1118,7 @@ def buy():
     if not url.startswith("https://"):
         raise RuntimeError("The payment page could not open. Please try again in a minute.")
     PAY.update(state="waiting", order=d.get("order", ""), url=url, error="", started=time.time())
-    if IS_MAC:
-        subprocess.Popen(["open", url])
-    else:
-        webbrowser.open(url)
+    open_link(url)
     threading.Thread(target=_wait_for_payment, daemon=True).start()
 
 
@@ -988,28 +1159,65 @@ def keep_unlock():
 LOGIN = {"proc": None, "fd": None, "url": "", "running": False, "error": "", "ai": ""}
 
 
+class WinLogin:
+    """Windows: the sign-in runs in a real console (ConPTY, through pywinpty) so it behaves as in a terminal."""
+
+    def __init__(self, cmd, env):
+        from winpty import PtyProcess
+        self.p = PtyProcess.spawn(cmd, env=env, dimensions=(40, 200))
+        self.pid = self.p.pid
+
+    def poll(self):
+        return None if self.p.isalive() else (self.p.exitstatus or 0)
+
+    def wait(self):
+        while self.p.isalive():
+            time.sleep(0.3)
+
+    def read(self):
+        try:
+            return self.p.read(4096)
+        except EOFError:
+            return ""
+
+    def write(self, text):
+        self.p.write(text)
+
+    def stop(self):
+        try:
+            self.p.terminate(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def login_start(ai="claude"):
-    import pty
     login_stop()
-    tool = which("claude" if ai == "claude" else "codex")
-    if not tool:
+    if not which("claude" if ai == "claude" else "codex"):
         raise RuntimeError("Install first: it isn't installed yet.")
-    master, slave = pty.openpty()
-    cmd = [tool, "auth", "login"] if ai == "claude" else [tool, "login"]
-    proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=tool_env(), start_new_session=True, close_fds=True)
-    os.close(slave)
+    cmd = tool("claude") + ["auth", "login"] if ai == "claude" else tool("codex") + ["login"]
+    if IS_WIN:
+        proc, master = WinLogin(cmd, tool_env()), None
+        read = proc.read
+    else:
+        import pty
+        master, slave = pty.openpty()
+        proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=tool_env(), start_new_session=True, close_fds=True)
+        os.close(slave)
+
+        def read():
+            try:
+                return os.read(master, 4096).decode("utf-8", "replace")
+            except OSError:
+                return ""
     LOGIN.update(proc=proc, fd=master, url="", running=True, error="", ai=ai)
 
     def reader():
         buf = ""
         while True:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                break
+            chunk = read()
             if not chunk:
                 break
-            buf = (buf + chunk.decode("utf-8", "replace"))[-20000:]
+            buf = (buf + chunk)[-20000:]
             clean = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", " ", buf)
             clean = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", clean)
             m = re.findall(r"https://\S+?(?=\s|$)", clean)
@@ -1025,18 +1233,38 @@ def login_start(ai="claude"):
 
 
 def login_code(code):
-    if LOGIN["fd"] is None or not LOGIN["running"]:
+    if not LOGIN["running"] or (LOGIN["fd"] is None and not isinstance(LOGIN.get("proc"), WinLogin)):
         raise RuntimeError("Start the sign-in first.")
-    os.write(LOGIN["fd"], (code.strip() + "\r").encode())
+    if isinstance(LOGIN["proc"], WinLogin):
+        LOGIN["proc"].write(code.strip() + "\r")
+    else:
+        os.write(LOGIN["fd"], (code.strip() + "\r").encode())
+
+
+def kill_tree(proc, gentle=False):
+    """Stop a program and everything it started (macOS: its process group; Windows: its process tree)."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if IS_WIN:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=30)
+            return
+        if gentle:
+            os.killpg(proc.pid, signal.SIGINT)
+            time.sleep(2)
+            if proc.poll() is not None:
+                return
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def login_stop():
     p = LOGIN.get("proc")
-    if p and p.poll() is None:
-        try:
-            os.killpg(p.pid, signal.SIGTERM)
-        except OSError:
-            pass
+    if isinstance(p, WinLogin):
+        p.stop()
+    elif p and p.poll() is None:
+        kill_tree(p)
     if LOGIN.get("fd") is not None:
         try:
             os.close(LOGIN["fd"])
@@ -1089,7 +1317,7 @@ def connection():
                 "detail": ("Model: " + (s.get("ocModel") or "")) if inst else "Not installed yet"}
     if s["connection"] == "apikey":
         ok = bool(key_get())
-        return {"ai": "claude", "mode": "apikey", "ok": ok, "detail": "API key saved in your Keychain" if ok else "No API key saved yet"}
+        return {"ai": "claude", "mode": "apikey", "ok": ok, "detail": ("API key saved" if IS_WIN else "API key saved in your Keychain") if ok else "No API key saved yet"}
     st = claude_status()
     if st["loggedIn"] and LOGIN.get("running") and LOGIN.get("ai") == "claude":
         login_stop()  # signed in: the sign-in program has done its job even if it's still waiting in its terminal
@@ -1231,7 +1459,7 @@ Keep the style. Only edit index.html.
 def claude_cmd(prompt, p, resume=None):
     s = settings()
     tools = ",".join(["Read", "Edit", "Write", "Glob", "Grep"])  # files only: the studio runs the engine itself
-    cmd = [which("claude") or "claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+    cmd = tool("claude") + ["-p", prompt, "--output-format", "stream-json", "--verbose",
            "--permission-mode", "acceptEdits", "--allowedTools", tools]
     env = tool_env()
     if s["connection"] == "apikey":
@@ -1251,15 +1479,14 @@ def other_cmd(ai, prompt, resume=None):
     s = settings()
     env = ai_env()
     if ai == "codex":
-        codex = which("codex") or "codex"
+        codex = tool("codex")
         opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"']
         if s.get("codexModel"):
             opts += ["-m", s["codexModel"]]
-        cmd = [codex, "exec", "resume"] + opts + [resume, prompt] if resume else [codex, "exec"] + opts + [prompt]
+        cmd = codex + ["exec", "resume"] + opts + [resume, prompt] if resume else codex + ["exec"] + opts + [prompt]
         return cmd, env
-    oc = which("opencode") or "opencode"
     oc_config()
-    cmd = [oc, "run", "--format", "json", "--dir", ENGINE, "-m", s.get("ocModel") or "opencode/big-pickle"]
+    cmd = tool("opencode") + ["run", "--format", "json", "--dir", ENGINE, "-m", s.get("ocModel") or "opencode/big-pickle"]
     if resume:
         cmd += ["--session", resume]
     return cmd + [prompt], env
@@ -1714,15 +1941,7 @@ def enqueue(project_id, kind, note=""):
 
 def cancel(job):
     job["cancelled"] = True
-    proc = job.get("proc")
-    if proc and proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGINT)
-            time.sleep(2)
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGTERM)
-        except OSError:
-            pass
+    kill_tree(job.get("proc"), gentle=True)
     with QLOCK:
         if job in QUEUE:
             QUEUE.remove(job)
@@ -1971,9 +2190,9 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/connect/logout":
             if settings().get("ai") == "codex":
                 if which("codex"):
-                    run_ok([which("codex"), "logout"])
+                    run_ok(tool("codex") + ["logout"])
             elif settings().get("ai") == "claude" and which("claude"):
-                run_ok([which("claude"), "auth", "logout"])
+                run_ok(tool("claude") + ["auth", "logout"])
             CACHE.pop("claude-auth", None)
             CACHE.pop("codex-auth", None)
             return self.send(200, {"ok": True})
@@ -1984,10 +2203,7 @@ class H(BaseHTTPRequestHandler):
                        "aistudio.google.com", "openrouter.ai", "opencode.ai", "github.com")
             if not url.startswith("https://") or not any(host == h or host.endswith("." + h) for h in allowed):
                 return self.send(400, {"error": "That link isn't allowed."})
-            if IS_MAC:
-                subprocess.Popen(["open", url])
-            else:
-                webbrowser.open(url)
+            open_link(url)
             return self.send(200, {"ok": True})
         if path == "/api/update/install":
             try:
@@ -2054,8 +2270,8 @@ class H(BaseHTTPRequestHandler):
                         cancel(j)
                 return self.send(200, {"ok": True})
             if action == "open":
-                if p.get("folder") and IS_MAC:
-                    subprocess.run(["open", p["folder"]])
+                if p.get("folder") and (IS_MAC or IS_WIN):
+                    open_link(p["folder"])
                 return self.send(200, {"ok": True})
             if action == "delete":  # removes it from the list; the files stay in the library folder
                 if not b.get("confirm"):
@@ -2069,6 +2285,16 @@ class H(BaseHTTPRequestHandler):
 # Older versions could start the studio at login (a LaunchAgent). That kept a studio running after the app was
 # deleted, so it's gone: the studio runs only while the app is open (or finishing a video). Any old one is removed.
 OLD_LOGIN_ITEM = os.path.expanduser("~/Library/LaunchAgents/io.grittech.filmstudio.plist")
+
+
+def open_link(target):
+    """A web page in the normal browser, or a folder in Finder / File Explorer."""
+    if IS_MAC:
+        subprocess.Popen(["open", target])
+    elif IS_WIN:
+        os.startfile(target)  # noqa: S606
+    else:
+        webbrowser.open(target)
 
 
 def remove_old_login_item():
@@ -2085,7 +2311,7 @@ def remove_old_login_item():
 # (a video, an install, a sign-in), the studio stops by itself. So quitting, a crash or deleting the app never
 # leaves a studio running in the background.
 SEEN = {"at": time.time()}
-IDLE_LIMIT = int(os.environ.get("FILM_STUDIO_IDLE", "90"))
+IDLE_LIMIT = int(os.environ.get("FILM_STUDIO_IDLE", "240" if IS_WIN else "90"))
 
 
 def busy():
@@ -2129,6 +2355,8 @@ def stop_old():
         if not server_up():
             return
     # It didn't quit (an old studio whose files are gone, or stuck): stop the studio process holding the port.
+    if IS_WIN:
+        return
     try:
         pids = subprocess.run(["lsof", "-ti", "tcp:%d" % PORT, "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()
         for pid in pids:
@@ -2143,8 +2371,26 @@ def stop_old():
             return
 
 
+def edge_path():
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+        p = os.path.join(base or "", "Microsoft", "Edge", "Application", "msedge.exe")
+        if base and os.path.exists(p):
+            return p
+    return None
+
+
 def open_window(url):
-    """An app-style window (no tabs or address bar) when a Chrome-family browser is here; else the default browser."""
+    """An app-style window (no tabs or address bar) when a Chrome-family browser is here; else the default browser.
+    Windows: Microsoft Edge (part of Windows) in app mode, with its own profile so it opens as a separate window."""
+    if IS_WIN:
+        br = edge_path() or chrome_path()
+        if br:
+            subprocess.Popen([br, "--app=" + url, "--user-data-dir=" + os.path.join(HOME, "window"), "--no-first-run",
+                              "--no-default-browser-check", "--window-size=1400,900"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0)  # shown normally
+        else:
+            webbrowser.open(url)
+        return
     ch = chrome_path()
     if ch and IS_MAC:
         subprocess.Popen([ch, "--app=" + url, "--user-data-dir=" + os.path.join(HOME, "window"), "--no-first-run",
@@ -2185,8 +2431,11 @@ def launch(window=True):
         os.makedirs(HOME, exist_ok=True)
         log = open(os.path.join(HOME, "server.log"), "a")
         src = app_copy()
+        env = dict(os.environ)
+        if IS_WIN:
+            env.setdefault("FILM_STUDIO_BUNDLE", os.path.dirname(APP_DIR))  # {app}\studio\app.py -> {app}
         subprocess.Popen([sys.executable, os.path.join(src, "app.py"), "--no-browser"], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
-                         start_new_session=True, cwd=src)
+                         start_new_session=True, cwd=src, env=env)
         for _ in range(60):
             time.sleep(0.25)
             if server_up():
@@ -2200,6 +2449,8 @@ def main():
         return launch()
     if "--start" in sys.argv:
         return launch(window=False)
+    if "--stop" in sys.argv:  # the Windows installer and uninstaller: stop a running studio first
+        return stop_old()
     os.makedirs(HOME, exist_ok=True)
     os.makedirs(settings()["library"], exist_ok=True)
     for p in projects():  # a restart stops any job that was running
@@ -2211,6 +2462,8 @@ def main():
     threading.Thread(target=keep_unlock, daemon=True).start()
     if "--no-browser" in sys.argv:  # started by the app: stop when the app is gone
         threading.Thread(target=watchdog, daemon=True).start()
+    if IS_WIN:
+        ThreadingHTTPServer.allow_reuse_address = False  # on Windows that flag would let a second studio share the port
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     url = "http://127.0.0.1:%d/" % PORT
     print("GRIT Film Studio is running at", url, flush=True)

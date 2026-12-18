@@ -1,12 +1,16 @@
-# Builds the native Mac app on a GitHub Mac runner.
+# Builds the Mac app (GitHub Mac runner) and the Windows installer (GitHub Windows runner), tests both, and publishes them.
 # Runs only when asked (Actions tab › Run workflow) or for a version tag (v1.3.0…), so it doesn't use build minutes on every push.
-name: Build Mac app
+name: Build Mac and Windows apps
 
 on:
   workflow_dispatch:
     inputs:
       release:
         description: 'Publish a GitHub release (v<version>) with the app'
+        type: boolean
+        default: false
+      only_windows:
+        description: 'Build and test only the Windows app (no release)'
         type: boolean
         default: false
   push:
@@ -17,6 +21,7 @@ permissions:
 
 jobs:
   mac:
+    if: ${{ !inputs.only_windows }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -112,22 +117,153 @@ jobs:
           name: GRIT-Film-Studio-mac
           path: dist/*.zip
 
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/') || inputs.release
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      MSYS_NO_PATHCONV: '1'   # Git Bash: pass /VERYSILENT and friends to Windows programs as they are
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build the Windows installer
+        run: |
+          python -m pip install --quiet pillow
+          if ! command -v iscc >/dev/null && [ ! -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then choco install innosetup -y --no-progress; fi
+          python packaging/windows/build_win.py
+          VER=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('app.py').read()).group(1))")
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          cp dist/GRIT-Film-Studio-windows-setup.exe "dist/GRIT-Film-Studio-windows-setup-$VER.exe"
+          ls -la dist
+
+      - name: Smoke test (installs without admin, starts, answers)
+        run: |
+          ./dist/GRIT-Film-Studio-windows-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+          APPDIR="$LOCALAPPDATA/Programs/GRIT Film Studio"; echo "APPDIR=$APPDIR" >> "$GITHUB_ENV"
+          ls "$APPDIR" "$APPDIR/studio"
+          test -f "$APPDATA/Microsoft/Windows/Start Menu/Programs/GRIT Film Studio.lnk" || (echo "no Start menu shortcut"; exit 1)
+          for i in $(seq 1 90); do curl -s -m 1 http://127.0.0.1:8795/api/ping | grep -q grit-film-studio && break; sleep 1; done
+          curl -s http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$VER\"" || { echo "the studio didn't start"; cat "$USERPROFILE/.grit-film-studio/server.log" || true; exit 1; }
+          curl -s http://127.0.0.1:8795/api/styles > styles.json; python -c "import json;print(len(json.load(open('styles.json'))),'styles (none before Install)')"
+
+      - name: Install test (Install on a fresh PC sets up every tool)
+        run: |
+          curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/setup
+          for i in $(seq 1 120); do
+            sleep 10
+            curl -s http://127.0.0.1:8795/api/check > check.json || continue
+            python -c "import json;d=json.load(open('check.json'))['setup'];print(' | '.join(s['id']+'='+s['state'] for s in d['steps']), d['error'][:300])"
+            python -c "import json,sys;d=json.load(open('check.json'))['setup'];sys.exit(0 if not d['running'] and d['done'] else 1)" && break
+          done
+          python -c "import json,sys;d=json.load(open('check.json'))['setup'];bad=[s['id'] for s in d['steps'] if s['state']!='done'];print('error:',d['error']);sys.exit(1 if bad or d['error'] else 0)"
+          curl -s http://127.0.0.1:8795/api/styles > styles.json
+          python -c "import json;d=json.load(open('styles.json'));n=sum(not s['locked'] for s in d);print(len(d),'styles,',n,'free');assert len(d)>=100 and n==10"
+
+      - name: AI test (Claude Code, Codex and OpenCode install and run; Claude's sign-in starts)
+        run: |
+          H="$USERPROFILE/.grit-film-studio"
+          for ai in opencode codex claude; do
+            curl -s -X POST -H 'Content-Type: application/json' -d "{\"ai\": \"$ai\"}" http://127.0.0.1:8795/api/ai/select; echo
+            for i in $(seq 1 90); do
+              sleep 5
+              curl -s http://127.0.0.1:8795/api/connect > c.json
+              python -c "import json,sys;c=json.load(open('c.json'));print('$ai', c.get('detail'));sys.exit(0 if c.get('installed') else 1)" && break
+            done
+            python -c "import json,sys;sys.exit(0 if json.load(open('c.json')).get('installed') else 1)" || { curl -s http://127.0.0.1:8795/api/ais; tail -40 "$H/server.log"; exit 1; }
+          done
+          cat "$H/tools/bin/links.json"
+          "$APPDIR/python/python.exe" - "$APPDIR/studio" <<'PY'
+          import subprocess, sys
+          sys.path.insert(0, sys.argv[1]); import app
+          for t in ("claude", "codex", "opencode"):
+              r = subprocess.run(app.tool(t) + ["--version"], capture_output=True, text=True, env=app.tool_env(), timeout=120)
+              print(t, app.tool(t), "->", r.returncode, (r.stdout or r.stderr).strip()[:200])
+              assert r.returncode == 0, t + " doesn't run on Windows"
+          print("git bash:", app.tool_env().get("CLAUDE_CODE_GIT_BASH_PATH"))
+          assert app.tool_env().get("CLAUDE_CODE_GIT_BASH_PATH"), "no Git Bash for Claude Code"
+          PY
+          curl -s -X POST -H 'Content-Type: application/json' -d '{"ai": "claude"}' http://127.0.0.1:8795/api/connect/login; echo
+          for i in $(seq 1 30); do
+            sleep 2
+            curl -s http://127.0.0.1:8795/api/connect > c.json
+            python -c "import json,sys;c=json.load(open('c.json'));u=c.get('loginUrl') or '';print('sign-in link:', u[:60]);sys.exit(0 if u.startswith('https://') else 1)" && break
+          done
+          python -c "import json,sys;c=json.load(open('c.json'));sys.exit(0 if (c.get('loginUrl') or '').startswith('https://') else 1)" || { cat c.json; exit 1; }
+          curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/connect/logout; echo
+
+      - name: Render test (the engine checks and renders a film on Windows)
+        run: |
+          "$APPDIR/python/python.exe" tests/win_engine_test.py "$APPDIR/studio"
+
+      - name: Update test (the installed copy updates itself inside the app and keeps its data)
+        run: |
+          set -x
+          H="$USERPROFILE/.grit-film-studio"; SRV="$RUNNER_TEMP/srv"; mkdir -p "$SRV"
+          "$APPDIR/python/python.exe" "$APPDIR/studio/app.py" --stop
+          touch "$H/keep-me"
+          NEXT="$VER.1"
+          FS_VERSION="$NEXT" FS_OUT="$SRV" python packaging/windows/build_win.py
+          mv "$SRV/GRIT-Film-Studio-windows-setup.exe" "$SRV/next.exe"
+          python -c "import hashlib,json,os,sys;z=sys.argv[1];w={'download':'http://127.0.0.1:8899/next.exe','sha256':hashlib.sha256(open(z,'rb').read()).hexdigest(),'size':os.path.getsize(z)};print(json.dumps({'version':sys.argv[2],'notes':'test','download':'http://127.0.0.1:8899/mac.zip','page':'','sha256':'0','size':1,'windows':w}))" "$SRV/next.exe" "$NEXT" > "$SRV/latest.json"
+          (cd "$SRV" && python -m http.server 8899 --bind 127.0.0.1 > http.log 2>&1 &)
+          for i in $(seq 1 20); do curl -sf -m 2 http://127.0.0.1:8899/latest.json && break; sleep 0.5; done
+          FILM_STUDIO_UPDATE_URL=http://127.0.0.1:8899/latest.json "$APPDIR/python/pythonw.exe" "$APPDIR/studio/app.py" --start
+          for i in $(seq 1 60); do curl -s -m 1 http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$VER\"" && break; sleep 1; done
+          curl -s "http://127.0.0.1:8795/api/update?force=1" | tee u.json; echo
+          python -c "import json;u=json.load(open('u.json'));assert u['available'] and u['canInstall'], u" || { tail -40 "$H/server.log"; exit 1; }
+          curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/update/install; echo
+          sleep 4; curl -s -m 2 http://127.0.0.1:8795/api/update || echo "(the studio has stopped for the update)"; ls -la "$H/updates" || true
+          sleep 20; tail -5 "$H/server.log" || true
+          for i in $(seq 1 240); do curl -s -m 1 http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$NEXT\"" && break; sleep 1; done
+          tail -20 "$H/launcher.log" || true; tail -20 "$H/server.log" || true; tail -30 "$H/updates/setup.log" || true
+          powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -match 'python|powershell|setup|next' } | Select-Object ProcessId,Name,CommandLine | Format-List" || true
+          curl -s http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$NEXT\"" || (echo "the update didn't start the new version"; tail -40 "$H/server.log"; exit 1)
+          grep -q "APP_VERSION = \"$NEXT\"" "$APPDIR/studio/app.py"
+          test -f "$H/keep-me" || (echo "the update erased the studio's data"; exit 1)
+          test -f "$H/tools/bin/links.json" || (echo "the update lost the installed tools"; exit 1)
+          "$APPDIR/python/python.exe" "$APPDIR/studio/app.py" --stop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GRIT-Film-Studio-windows
+          path: dist/*.exe
+
+  release:
+    needs: [mac, windows]
+    if: (startsWith(github.ref, 'refs/tags/') || inputs.release) && !inputs.only_windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release (Mac zip, Windows installer, latest.json)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ls -la dist
+          VER=$(python3 -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('app.py').read()).group(1))")
           TAG="${GITHUB_REF_NAME}"; case "$TAG" in v*) ;; *) TAG="v$VER";; esac
           # latest.json: what installed copies check for updates (.../releases/latest/download/latest.json).
-          ZIP="GRIT-Film-Studio-mac-$VER.zip"
-          python - "$VER" "$TAG" "dist/$ZIP" > dist/latest.json <<'PY'
+          # Mac copies read download/sha256/size; Windows copies read "windows".
+          python3 - "$VER" "$TAG" "dist/GRIT-Film-Studio-mac-$VER.zip" "dist/GRIT-Film-Studio-windows-setup-$VER.exe" > dist/latest.json <<'PY'
           import hashlib, json, os, sys
-          ver, tag, z = sys.argv[1:4]
+          ver, tag, z, w = sys.argv[1:5]
           base = "https://github.com/" + os.environ["GITHUB_REPOSITORY"] + "/releases"
-          print(json.dumps({"version": ver, "notes": open("packaging/whats-new.txt", encoding="utf-8").read().strip(),
-                            "download": base + "/download/" + tag + "/" + os.path.basename(z), "page": base + "/tag/" + tag,
-                            "sha256": hashlib.sha256(open(z, "rb").read()).hexdigest(), "size": os.path.getsize(z)}, indent=1))
+          f = lambda p: {"download": base + "/download/" + tag + "/" + os.path.basename(p),
+                         "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest(), "size": os.path.getsize(p)}
+          print(json.dumps(dict({"version": ver, "notes": open("packaging/whats-new.txt", encoding="utf-8").read().strip(),
+                                 "page": base + "/tag/" + tag}, **f(z), windows=f(w)), indent=1))
           PY
           cat dist/latest.json
-          { cat packaging/whats-new.txt; echo; echo "Free Mac app from GRIT Technologies (grittech.io). Not yet signed with a Developer ID: the first time, allow it in System Settings › Privacy & Security › Open Anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
-          gh release create "$TAG" dist/*.zip dist/latest.json --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" --notes-file notes.md --latest
+          { cat packaging/whats-new.txt; echo; echo "Free app from GRIT Technologies (grittech.io), for Mac and Windows. Not yet code-signed: on a Mac, allow it the first time in System Settings › Privacy & Security › Open Anyway; on Windows, click More info › Run anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
+          gh release create "$TAG" dist/*.zip dist/*.exe dist/latest.json --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" --notes-file notes.md --latest
