@@ -219,9 +219,9 @@ jobs:
           python -c "import json;u=json.load(open('u.json'));assert u['available'] and u['canInstall'], u" || { tail -40 "$H/server.log"; exit 1; }
           curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/update/install; echo
           sleep 4; curl -s -m 2 http://127.0.0.1:8795/api/update || echo "(the studio has stopped for the update)"; ls -la "$H/updates" || true
-          sleep 20; cat "$H/updates/update.log" || true; tail -5 "$H/server.log" || true
+          sleep 20; tail -5 "$H/server.log" || true
           for i in $(seq 1 240); do curl -s -m 1 http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$NEXT\"" && break; sleep 1; done
-          tail -20 "$H/launcher.log" || true; tail -20 "$H/server.log" || true; cat "$H/updates/update.log" || true
+          tail -20 "$H/launcher.log" || true; tail -20 "$H/server.log" || true; tail -30 "$H/updates/setup.log" || true
           powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.Name -match 'python|powershell|setup|next' } | Select-Object ProcessId,Name,CommandLine | Format-List" || true
           curl -s http://127.0.0.1:8795/api/ping | grep -q "\"version\": \"$NEXT\"" || (echo "the update didn't start the new version"; tail -40 "$H/server.log"; exit 1)
           grep -q "APP_VERSION = \"$NEXT\"" "$APPDIR/studio/app.py"

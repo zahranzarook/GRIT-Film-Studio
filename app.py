@@ -857,16 +857,15 @@ def _install(d):
             raise RuntimeError("the download didn't match the published file, so it wasn't installed")
         UPD_INSTALL["state"] = "installing"
         if IS_WIN:
-            script = _win_update_script(z)
-            print("update: starting the installer for", d["version"], "with", script, flush=True)
+            # The new installer runs silently into the same folder: it first waits for this studio to stop (its
+            # PrepareToInstall), replaces the files, then starts the studio again; the open window reloads itself.
+            # Settings, sign-ins, tools and videos stay. Its log: updates\setup.log.
+            print("update: running the installer for", d["version"], flush=True)
             UPD_INSTALL["state"] = "restarting"
-            ps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-            out = open(os.path.join(folder, "update.log"), "a")
-            pp = subprocess.Popen([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
-                                  stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                  creationflags=0x00000008 | 0x00000200, cwd=HOME)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-            print("update: installer script started, pid", pp.pid, flush=True)
-            threading.Timer(1.0, lambda: os._exit(0)).start()  # the installer replaces the studio once it has stopped
+            subprocess.Popen([z, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=" + os.path.join(folder, "setup.log")],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0x00000200, cwd=folder)  # CREATE_NEW_PROCESS_GROUP
+            threading.Timer(0.8, lambda: os._exit(0)).start()
             return
         new = os.path.join(folder, "new")
         r = subprocess.run(["ditto", "-x", "-k", z, new], capture_output=True, timeout=300)
@@ -885,26 +884,6 @@ def _install(d):
     except Exception as e:  # noqa: BLE001
         print("update failed:", repr(e), flush=True)
         UPD_INSTALL.update(state="error", error="Couldn't install the update: %s." % (str(e)[:160] or "unknown problem"))
-
-
-def _win_update_script(setup):
-    """Windows: wait for this studio to stop, run the new installer silently into the same folder; the installer
-    starts the studio again and the open window reloads itself. Settings, sign-ins and videos stay."""
-    path = os.path.join(HOME, "updates", "update.ps1")
-    q = lambda x: "'" + x.replace("'", "''") + "'"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("""$ErrorActionPreference = 'SilentlyContinue'
-$log = %(log)s
-Add-Content $log "$(Get-Date) update: waiting for the studio to stop"
-for ($i = 0; $i -lt 60; $i++) {
-  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 http://127.0.0.1:%(port)d/api/ping | Out-Null; Start-Sleep -Milliseconds 500 } catch { break }
-}
-Start-Sleep -Seconds 1
-Add-Content $log "$(Get-Date) update: running the installer"
-$p = Start-Process -FilePath %(setup)s -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
-Add-Content $log "$(Get-Date) update: installer finished ($($p.ExitCode))"
-""" % {"log": q(os.path.join(HOME, "launcher.log")), "port": PORT, "setup": q(setup)})
-    return path
 
 
 def _swap_script(dest, new, version):
