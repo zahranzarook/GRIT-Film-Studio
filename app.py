@@ -8,7 +8,9 @@ Run:  python3 app.py            (opens http://127.0.0.1:8795)   ·   python3 app
 The app installs everything else it needs into ~/.grit-film-studio/tools (Install button), then you connect Claude.
 Standard library only; Python 3.9+.
 """
+import base64
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -23,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.6.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -756,6 +758,242 @@ def keep_checking():
     while True:
         check_updates()
         time.sleep(3 * 3600 + 60)
+
+
+# ---------------------------------------------------------------- unlock all styles ($9.99 once, no account)
+# 10 styles are free for everyone. One payment through Ziina (pay.grittech.io/film/...) unlocks every style, and
+# every new one, on this Mac. The payment server answers with a note signed by GRIT's Ed25519 key over
+# "GRIT Film Studio unlock\n" + JSON {v, p, d (this Mac), o (order), i}; the app checks the signature itself,
+# so the unlock works offline and can't be copied to another Mac. The device id is a hash of the Mac's
+# hardware id, never the id itself. Reinstalling on the same Mac restores the unlock by itself.
+FREE_STYLES = ("pricing-tier-magnet", "infographics-flat-motion", "ai-risk-creature-fable", "coldfusion-empire",
+               "geo-puzzle-diagram", "science-scale-journeys", "illustrated-civilization-story", "sports-telestrator",
+               "spatial-command-k", "day30-challenge-tracker")  # picked at random, the same for everyone
+UNLOCK_PRICE = "$9.99"
+PAY_URL = os.environ.get("FILM_STUDIO_PAY_URL", "https://pay.grittech.io").rstrip("/")
+UNLOCK_KEY = os.environ.get("FILM_STUDIO_UNLOCK_KEY", "32247c0383a679f443c32f7b6f775a90c5055c62c23dc73ec7cd04b6688427d2")
+UNLOCK_DOMAIN = b"GRIT Film Studio unlock\n"
+UNLOCK_FILE = os.path.join(HOME, "unlock.json")
+RECHECK_DAYS = 3  # a refunded order locks the extra styles again the next time the Mac is online
+PAY = {"state": "", "order": "", "url": "", "error": "", "started": 0}  # state: waiting · done · error
+
+
+# Ed25519 signature check (RFC 8032), pure Python so the app needs nothing extra.
+_P = 2 ** 255 - 19
+_L = 2 ** 252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_I = pow(2, (_P - 1) // 4, _P)
+
+
+def _xrecover(y, sign):
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _I % _P
+    if (x * x - x2) % _P:
+        return None
+    return _P - x if (x & 1) != sign else x
+
+
+def _decode_point(b):
+    if len(b) != 32:
+        return None
+    y = int.from_bytes(b, "little")
+    sign, y = y >> 255, y & ((1 << 255) - 1)
+    if y >= _P:
+        return None
+    x = _xrecover(y, sign)
+    return None if x is None else (x, y, 1, x * y % _P)
+
+
+def _add(a, b):
+    x1, y1, z1, t1 = a
+    x2, y2, z2, t2 = b
+    A, B = (y1 - x1) * (y2 - x2) % _P, (y1 + x1) * (y2 + x2) % _P
+    C, Dd = t1 * 2 * _D * t2 % _P, z1 * 2 * z2 % _P
+    E, F, G, H = B - A, Dd - C, Dd + C, B + A
+    return (E * F % _P, G * H % _P, F * G % _P, E * H % _P)
+
+
+def _mul(s, pt):
+    q = (0, 1, 1, 0)
+    while s:
+        if s & 1:
+            q = _add(q, pt)
+        pt = _add(pt, pt)
+        s >>= 1
+    return q
+
+
+def _same(a, b):
+    return (a[0] * b[2] - b[0] * a[2]) % _P == 0 and (a[1] * b[2] - b[1] * a[2]) % _P == 0
+
+
+_GY = 4 * pow(5, _P - 2, _P) % _P
+_G = (_xrecover(_GY, 0), _GY, 1, _xrecover(_GY, 0) * _GY % _P)
+
+
+def ed25519_ok(pub, msg, sig):
+    try:
+        A, R = _decode_point(pub), _decode_point(sig[:32])
+        s = int.from_bytes(sig[32:64], "little")
+        if A is None or R is None or len(sig) != 64 or s >= _L:
+            return False
+        h = int.from_bytes(hashlib.sha512(sig[:32] + pub + msg).digest(), "little") % _L
+        return _same(_mul(s, _G), _add(R, _mul(h, A)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _b64u(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+_DEVICE = {}
+
+
+def device_id():
+    """An anonymous id for this Mac: a hash of its hardware id (the hardware id itself never leaves the Mac)."""
+    if "id" not in _DEVICE:
+        raw = os.environ.get("FILM_STUDIO_DEVICE_SEED", "")
+        if not raw and IS_MAC:
+            r = run_ok(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], limit=None)
+            m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', r[1] if r else "")
+            raw = m.group(1) if m else ""
+        if not raw:  # no hardware id (not a Mac): a random id kept in the studio folder
+            f = os.path.join(HOME, "device")
+            try:
+                raw = open(f).read().strip()
+            except OSError:
+                raw = uuid.uuid4().hex
+                os.makedirs(HOME, exist_ok=True)
+                open(f, "w").write(raw)
+        _DEVICE["id"] = hashlib.sha256(("grit-film-studio:" + raw).encode()).hexdigest()
+    return _DEVICE["id"]
+
+
+def unlock_note_ok(note):
+    """The order number if `note` is a real unlock for this Mac, else None."""
+    try:
+        body, sig = str(note).split(".")
+        raw = _b64u(body)
+        if not ed25519_ok(bytes.fromhex(UNLOCK_KEY), UNLOCK_DOMAIN + raw, _b64u(sig)):
+            return None
+        d = json.loads(raw)
+        return d.get("o") or "?" if d.get("p") == "grit-film-studio" and d.get("d") == device_id() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def unlocked():
+    return bool(unlock_note_ok(load_json(UNLOCK_FILE, {}).get("note")))
+
+
+def locked(style_id):
+    return style_id not in FREE_STYLES and not unlocked()
+
+
+def pay_call(path, body):
+    curl = _curl()
+    if not curl:
+        raise RuntimeError("This Mac can't reach the payment page.")
+    r = subprocess.run([curl, "-sS", "--max-time", "20", "-A", "GRIT-Film-Studio/" + APP_VERSION, "-H", "Content-Type: application/json",
+                        "-X", "POST", "--data-binary", "@-", "-w", "\n%{http_code}", PAY_URL + path],
+                       input=json.dumps(body), capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        raise RuntimeError("You seem to be offline. Check the internet and try again.")
+    text, _, code = r.stdout.rpartition("\n")
+    try:
+        d = json.loads(text[:100_000])
+    except ValueError:
+        d = {}
+    if not code.startswith("2"):
+        raise RuntimeError(d.get("error") or "The payment server didn't answer. Try again in a minute.")
+    return d
+
+
+def take_answer(d):
+    """Keep a signed unlock from the payment server; drop ours if the order was refunded. True when unlocked."""
+    if d.get("status") == "paid" and unlock_note_ok(d.get("unlock")):
+        save_json(UNLOCK_FILE, {"note": d["unlock"], "order": d.get("order", ""), "checked": time.time()})
+        return True
+    if d.get("status") == "refunded":
+        try:
+            os.remove(UNLOCK_FILE)
+        except OSError:
+            pass
+    return False
+
+
+def unlock_state():
+    u = load_json(UNLOCK_FILE, {})
+    order = unlock_note_ok(u.get("note"))
+    return {"unlocked": bool(order), "order": order or "", "price": UNLOCK_PRICE, "free": list(FREE_STYLES),
+            "pay": {k: PAY[k] for k in ("state", "order", "error")}}
+
+
+def buy():
+    """Open the Ziina payment page in the browser, then wait for the payment in the background."""
+    d = pay_call("/film/checkout", {"device": device_id()})
+    if d.get("paid"):
+        take_answer(pay_call("/film/unlock", {"device": device_id()}))
+        return
+    url = d.get("url") or ""
+    if not url.startswith("https://"):
+        raise RuntimeError("The payment page could not open. Please try again in a minute.")
+    PAY.update(state="waiting", order=d.get("order", ""), url=url, error="", started=time.time())
+    if IS_MAC:
+        subprocess.Popen(["open", url])
+    else:
+        webbrowser.open(url)
+    threading.Thread(target=_wait_for_payment, daemon=True).start()
+
+
+def _wait_for_payment():
+    started = PAY["started"]
+    while PAY["started"] == started and time.time() - started < 45 * 60:
+        time.sleep(4)
+        try:
+            d = pay_call("/film/unlock", {"device": device_id()})
+        except Exception:  # noqa: BLE001
+            continue
+        if take_answer(d):
+            PAY.update(state="done", error="")
+            return
+        if d.get("status") in ("failed", "canceled"):
+            PAY.update(state="error", error="The payment didn't go through, so nothing was charged. Press Unlock to try again.")
+            return
+    if PAY["started"] == started and PAY["state"] == "waiting":
+        PAY.update(state="", error="")
+
+
+def restore(order):
+    order = re.sub(r"\s+", "", str(order or "")).upper()
+    if not re.match(r"^G\d{6}-[A-Z0-9]{8}$", order):
+        raise RuntimeError("Enter the order number, for example G261218-ABCD2345.")
+    d = pay_call("/film/unlock", {"device": device_id(), "order": order})
+    if take_answer(d):
+        return
+    raise RuntimeError(d.get("error") or {"pending": "That order isn't paid yet. Finish the payment, then try again.",
+                                          "refunded": "That order was refunded.", "failed": "That payment didn't go through.",
+                                          "canceled": "That payment was cancelled."}.get(d.get("status"), "We couldn't restore that order."))
+
+
+def keep_unlock():
+    """At start: restore a purchase made on this Mac before a reinstall. Every few days: notice refunds."""
+    while True:
+        u = load_json(UNLOCK_FILE, {})
+        due = not unlocked() and not u.get("tried") or unlocked() and time.time() - u.get("checked", 0) > RECHECK_DAYS * 86400
+        if due:
+            try:
+                d = pay_call("/film/unlock", {"device": device_id()})
+                if not take_answer(d) and not unlocked() and d.get("status") != "refunded":
+                    save_json(UNLOCK_FILE, {"tried": time.time()})
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(6 * 3600)
 
 
 # ---------------------------------------------------------------- connecting (Claude or ChatGPT sign-in)
@@ -1587,7 +1825,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"settings": {k: s[k] for k in DEFAULTS}, "voices": VOICES, "groups": GROUPS,
                                    "engine": os.path.exists(os.path.join(ENGINE, "styles")), "hasKey": bool(key_get()) if s["connection"] == "apikey" else False})
         if path == "/api/styles":
-            return self.send(200, styles())
+            free = unlocked()
+            return self.send(200, [dict(x, locked=not free and x["id"] not in FREE_STYLES) for x in styles()])
+        if path == "/api/unlock":
+            return self.send(200, unlock_state())
         if path == "/api/check":
             return self.send(200, {"items": check(), "setup": {"running": SETUP["running"], "done": SETUP["done"], "error": SETUP["error"],
                                    "steps": [{"id": k, "name": n, "state": SETUP["steps"].get(k) or ("done" if step_ok(k) else "todo")} for k, n in STEPS]}})
@@ -1778,10 +2019,18 @@ class H(BaseHTTPRequestHandler):
             if not SETUP["running"]:
                 threading.Thread(target=setup_all, daemon=True).start()
             return self.send(200, {"ok": True})
+        if path in ("/api/unlock/buy", "/api/unlock/restore"):
+            try:
+                buy() if path.endswith("buy") else restore(b.get("order"))
+            except Exception as e:  # noqa: BLE001
+                return self.send(400, {"error": str(e)})
+            return self.send(200, unlock_state())
         if path == "/api/make":
             style = b.get("style", "")
             if style not in {x["id"] for x in styles()}:
                 return self.send(400, {"error": "Pick a style first."})
+            if locked(style):
+                return self.send(402, {"error": "This style comes with the full set. Unlock all styles for %s once to use it." % UNLOCK_PRICE, "code": "locked"})
             script, topic = (b.get("script") or "").strip(), (b.get("topic") or "").strip()
             if not script and not topic:
                 return self.send(400, {"error": "Add a script or a topic."})
@@ -1971,6 +2220,7 @@ def main():
             save_project(p)
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=keep_checking, daemon=True).start()
+    threading.Thread(target=keep_unlock, daemon=True).start()
     if "--no-browser" in sys.argv:  # started by the app: stop when the app is gone
         threading.Thread(target=watchdog, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
