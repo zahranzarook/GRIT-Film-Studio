@@ -8,8 +8,8 @@ FROM_STORE): it never checks for or installs updates itself, the Store does. Eve
 (Node, ffmpeg, the engine, the AIs) still goes to %USERPROFILE%\\.grit-film-studio, as on the website version.
 
 The package identity must match the app reserved in Partner Center (Product identity page):
-  MSIX_NAME            Package/Identity/Name                 e.g. 12345GRITTechnologies.GRITFilmStudio
-  MSIX_PUBLISHER       Package/Identity/Publisher            e.g. CN=A1B2C3D4-...
+  MSIX_NAME            Package/Identity/Name                 default GRITTechnologies.GRITFilmStudio (Partner Center, Store ID 9NNQJDFXWD3T)
+  MSIX_PUBLISHER       Package/Identity/Publisher            default CN=8D454089-43B4-4933-BB7B-ED659440819C
   MSIX_PUBLISHER_NAME  Package/Properties/PublisherDisplayName
 Without them it builds a test package (CN=GRIT Technologies) to try on a PC with SIGN_PFX (a self-signed certificate
 whose subject is MSIX_PUBLISHER): the Store upload is the unsigned .msix.
@@ -139,7 +139,7 @@ def main():
         shutil.rmtree(junk, ignore_errors=True)
     # the manifest
     name = os.environ.get("MSIX_NAME") or "GRITTechnologies.GRITFilmStudio"
-    publisher = os.environ.get("MSIX_PUBLISHER") or "CN=GRIT Technologies"
+    publisher = os.environ.get("MSIX_PUBLISHER") or "CN=8D454089-43B4-4933-BB7B-ED659440819C"
     publisher_name = os.environ.get("MSIX_PUBLISHER_NAME") or "GRIT Technologies"
     manifest = MANIFEST.format(name=quoteattr(name), publisher=quoteattr(publisher), version=quoteattr(store_version(version)),
                                publisher_name=escape(publisher_name), description=escape(DESCRIPTION),

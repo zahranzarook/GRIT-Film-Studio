@@ -3,20 +3,19 @@
 Paste these into Partner Center. The account is the approved Individual
 account (publisher display name GRIT Technologies, seller ID 98040060).
 
-## 1. Reserve the name, then copy the identity
+## 1. Identity (done)
 
-1. In Partner Center, go to **Apps and games → New product → MSIX or PWA app**.
-2. Reserve **GRIT Film Studio**.
-3. Open **Product management → Product identity** and copy these three values:
-   - **Package/Identity/Name** (looks like `12345GRITTechnologies.GRITFilmStudio`)
-   - **Package/Identity/Publisher** (looks like `CN=XXXXXXXX-XXXX-...`)
-   - **Package/Properties/PublisherDisplayName** (`GRIT Technologies`)
-4. Store them in GitHub as Actions variables. Go to the repo's **Settings → Secrets and variables → Actions → Variables**:
-   - `MSIX_NAME`
-   - `MSIX_PUBLISHER`
-   - `MSIX_PUBLISHER_NAME`
-5. Run the **Build Mac and Windows apps** workflow with **only_store** ticked.
-6. Upload `GRIT-Film-Studio-<version>.msix` from the run's **GRIT-Film-Studio-microsoft-store** artifact. Use the file **without** "test-signed" in its name; the Store signs it.
+Reserved in Partner Center on 18 Dec 2026. Store ID **9NNQJDFXWD3T**, page https://apps.microsoft.com/detail/9NNQJDFXWD3T
+
+- **Package/Identity/Name:** `GRITTechnologies.GRITFilmStudio`
+- **Package/Identity/Publisher:** `CN=8D454089-43B4-4933-BB7B-ED659440819C`
+- **PublisherDisplayName:** `GRIT Technologies`
+- **Package Family Name:** `GRITTechnologies.GRITFilmStudio_qyzh5b38v0fre`
+
+These are built into `build_msix.py`. To upload a version:
+1. Run the **Build Mac and Windows apps** workflow with **only_store** ticked.
+2. Take `GRIT-Film-Studio-<version>.msix` from the **GRIT-Film-Studio-microsoft-store** artifact. Use the file **without** "test-signed" in its name; the Store signs it.
+3. Upload it in **Packages**.
 
 ## 2. Pricing and availability
 
