@@ -183,14 +183,16 @@ async function renderConnect() {
   else if (cur.id === "opencode") {
     const list = (models && models.models) || [];
     body = !cur.installed ? `<div class="linked"><span class="muted">Not installed yet.</span><button class="btn" data-act="pick" data-ai="opencode">Install</button></div>` : `
-    <label>Free model <select class="ocModel">${list.map(m => `<option value="${esc(m.id)}" ${m.id === models.current ? "selected" : ""}>${esc(m.id)}${m.provider === "opencode" ? "" : " · your key"}</option>`).join("") || `<option value="${esc(models.current || "")}">${esc(models.current || "opencode/big-pickle")}</option>`}</select></label>
+    <label>Model <select class="ocModel">${list.map(m => `<option value="${esc(m.id)}" ${m.id === models.current ? "selected" : ""}>${esc(m.id)}${m.provider === "opencode" ? "" : m.provider === "deepseek" ? " · DeepSeek key (paid)" : " · your key"}</option>`).join("") || `<option value="${esc(models.current || "")}">${esc(models.current || "opencode/big-pickle")}</option>`}</select></label>
     <p class="muted" style="font-size:13px">Free models change often. If one fails or the film looks broken, try another.</p>
-    <details class="morekeys"><summary>Add a free key for more models</summary>
+    <details class="morekeys"><summary>Add a key for more models (Gemini, OpenRouter, DeepSeek)</summary>
       <div class="choices">
         <div class="choice"><h3>Google AI Studio (Gemini)</h3><p class="muted">Free key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com</a>. Daily limits apply.</p>
           ${c.keys && c.keys.gemini ? `<div class="row" style="margin-top:0"><b class="ok">✓ Saved</b><button class="btn ghost" data-act="delfree" data-acct="gemini">Remove</button></div>` : `<div class="row" style="margin-top:0"><input type="password" class="free-gemini" placeholder="AIza…"><button class="btn" data-act="free" data-acct="gemini">Save</button></div>`}</div>
         <div class="choice"><h3>OpenRouter</h3><p class="muted">Free key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai</a>; only its free models are listed.</p>
           ${c.keys && c.keys.openrouter ? `<div class="row" style="margin-top:0"><b class="ok">✓ Saved</b><button class="btn ghost" data-act="delfree" data-acct="openrouter">Remove</button></div>` : `<div class="row" style="margin-top:0"><input type="password" class="free-openrouter" placeholder="sk-or-…"><button class="btn" data-act="free" data-acct="openrouter">Save</button></div>`}</div>
+        <div class="choice"><h3>DeepSeek</h3><p class="muted">Strong and low-cost, paid per use (top up a few dollars). Key at <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">platform.deepseek.com</a>.</p>
+          ${c.keys && c.keys.deepseek ? `<div class="row" style="margin-top:0"><b class="ok">✓ Saved</b><button class="btn ghost" data-act="delfree" data-acct="deepseek">Remove</button></div>` : `<div class="row" style="margin-top:0"><input type="password" class="free-deepseek" placeholder="sk-…"><button class="btn" data-act="free" data-acct="deepseek">Save</button></div>`}</div>
       </div></details>`;
   }
   const html = picker + body;
@@ -214,7 +216,7 @@ document.addEventListener("click", async e => {
     if (act === "login-codex") { await api("/api/connect/login", { ai: "codex" }); toast("A browser window opened. Sign in to ChatGPT there."); }
     if (act === "code") { await api("/api/connect/code", { code: box.querySelector(".codeIn").value }); toast("Code sent."); }
     if (act === "key") { const r = await api("/api/key", { key: box.querySelector(".keyIn").value }); toast(r.message || "Key saved."); S.switching = false; }
-    if (act === "free") { await api("/api/freekey", { account: b.dataset.acct, key: box.querySelector(".free-" + b.dataset.acct).value }); toast("Key saved in your Keychain."); }
+    if (act === "free") { await api("/api/freekey", { account: b.dataset.acct, key: box.querySelector(".free-" + b.dataset.acct).value }); toast("Key saved in your Keychain." + (b.dataset.acct === "deepseek" ? " Pick a DeepSeek model above." : "")); }
     if (act === "delfree") { if (!confirm("Remove this key from your Keychain?")) return; await api("/api/freekey", { account: b.dataset.acct, delete: true }); }
     if (act === "delkey") { if (!confirm("Remove the API key from your Keychain?")) return; await api("/api/key", { delete: true }); toast("Key removed."); }
     if (act === "logout") { if (!confirm("Sign out on this Mac?")) return; await api("/api/connect/logout", {}); toast("Signed out."); }
