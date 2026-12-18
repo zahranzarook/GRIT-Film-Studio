@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -572,7 +572,7 @@ def _oc_models():
 UPDATE_URL = os.environ.get("FILM_STUDIO_UPDATE_URL") or \
     "https://github.com/zahranzarook/GRIT-Film-Studio/releases/latest/download/latest.json"
 UPDATE = {"checked": 0, "latest": None, "error": ""}
-INSTALL = {"state": "", "done": 0, "total": 0, "error": ""}  # state: downloading · installing · restarting · error
+UPD_INSTALL = {"state": "", "done": 0, "total": 0, "error": ""}  # state: downloading · installing · restarting · error
 BUNDLE_ID = "io.grittech.filmstudio"
 
 
@@ -659,11 +659,11 @@ def update_state():
     return {"current": APP_VERSION, "available": bool(d), "source": UPDATE_URL, "latest": (d or {}).get("version", ""),
             "notes": (d or {}).get("notes", ""), "page": (d or {}).get("page", ""),
             "canInstall": not cant_install_reason(), "why": cant_install_reason(),
-            "checked": UPDATE["checked"], "error": UPDATE["error"], "install": dict(INSTALL)}
+            "checked": UPDATE["checked"], "error": UPDATE["error"], "install": dict(UPD_INSTALL)}
 
 
 def install_update():
-    if INSTALL["state"] in ("downloading", "installing", "restarting"):
+    if UPD_INSTALL["state"] in ("downloading", "installing", "restarting"):
         return
     d = update_available()
     if not d:
@@ -673,7 +673,7 @@ def install_update():
         raise RuntimeError(why)
     if any(j["status"] in ("queued", "working") for j in JOBS.values()):
         raise RuntimeError("A video is being made. Update when it's finished.")
-    INSTALL.update(state="downloading", done=0, total=int(d.get("size") or 0), error="")
+    UPD_INSTALL.update(state="downloading", done=0, total=int(d.get("size") or 0), error="")
     threading.Thread(target=_install, args=(d,), daemon=True).start()
 
 
@@ -688,18 +688,18 @@ def _install(d):
         proc = subprocess.Popen([_curl(), "-fsSL", "--retry", "3", "-A", "GRIT-Film-Studio/" + APP_VERSION, "-o", z, d["download"]],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         while proc.poll() is None:
-            INSTALL["done"] = os.path.getsize(z) if os.path.exists(z) else 0
+            UPD_INSTALL["done"] = os.path.getsize(z) if os.path.exists(z) else 0
             time.sleep(0.4)
         if proc.returncode:
             raise RuntimeError("the download didn't finish (check your internet connection)")
-        INSTALL["done"] = os.path.getsize(z)
+        UPD_INSTALL["done"] = os.path.getsize(z)
         h = hashlib.sha256()
         with open(z, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
                 h.update(chunk)
         if not d.get("sha256") or h.hexdigest() != str(d["sha256"]).lower():
             raise RuntimeError("the download didn't match the published file, so it wasn't installed")
-        INSTALL["state"] = "installing"
+        UPD_INSTALL["state"] = "installing"
         new = os.path.join(folder, "new")
         r = subprocess.run(["ditto", "-x", "-k", z, new], capture_output=True, timeout=300)
         apps = [x for x in os.listdir(new) if x.endswith(".app")] if not r.returncode else []
@@ -711,11 +711,11 @@ def _install(d):
             raise RuntimeError("the download isn't GRIT Film Studio %s" % d["version"])
         subprocess.run(["xattr", "-dr", "com.apple.quarantine", app], capture_output=True, timeout=120)
         script = _swap_script(app_bundle(), app, d["version"])
-        INSTALL["state"] = "restarting"
+        UPD_INSTALL["state"] = "restarting"
         threading.Timer(1.5, lambda: subprocess.Popen(["/bin/sh", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                       stderr=subprocess.DEVNULL, start_new_session=True, cwd=HOME)).start()
     except Exception as e:  # noqa: BLE001
-        INSTALL.update(state="error", error="Couldn't install the update: %s." % (str(e)[:160] or "unknown problem"))
+        UPD_INSTALL.update(state="error", error="Couldn't install the update: %s." % (str(e)[:160] or "unknown problem"))
 
 
 def _swap_script(dest, new, version):
@@ -1799,7 +1799,7 @@ IDLE_LIMIT = int(os.environ.get("FILM_STUDIO_IDLE", "90"))
 def busy():
     return (any(j["status"] in ("queued", "working") for j in JOBS.values()) or SETUP["running"]
             or any(v == "installing" for v in AI_SETUP.values()) or LOGIN.get("running")
-            or INSTALL["state"] in ("downloading", "installing", "restarting"))
+            or UPD_INSTALL["state"] in ("downloading", "installing", "restarting"))
 
 
 def watchdog():

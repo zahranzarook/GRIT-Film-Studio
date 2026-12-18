@@ -57,6 +57,17 @@ jobs:
           pgrep -fl "GRIT Film Studio" || (echo "the app isn't running"; exit 1)
           tail -20 ~/.grit-film-studio/launcher.log || true
 
+      - name: Install test (Install on a fresh Mac sets up every tool)
+        run: |
+          curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/setup
+          for i in $(seq 1 120); do
+            sleep 10
+            curl -s http://127.0.0.1:8795/api/check > /tmp/check.json || continue
+            python -c "import json;d=json.load(open('/tmp/check.json'))['setup'];print(' | '.join(s['id']+'='+s['state'] for s in d['steps']), d['error'][:300])"
+            python -c "import json,sys;d=json.load(open('/tmp/check.json'))['setup'];sys.exit(0 if not d['running'] and d['done'] else 1)" && break
+          done
+          python -c "import json,sys;d=json.load(open('/tmp/check.json'))['setup'];bad=[s['id'] for s in d['steps'] if s['state']!='done'];print('error:',d['error']);sys.exit(1 if bad or d['error'] else 0)"
+
       - name: Update test (an installed copy updates itself inside the app and keeps its data)
         run: |
           set -x
