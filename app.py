@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -110,8 +110,7 @@ def get_project(pid):
 
 
 # ---------------------------------------------------------------- API key in the Mac Keychain (never in a file)
-KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_GENERATIVE_AI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
-           "deepseek": "DEEPSEEK_API_KEY"}
+KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GOOGLE_GENERATIVE_AI_API_KEY", "openrouter": "OPENROUTER_API_KEY"}
 
 
 def key_get(account="anthropic"):
@@ -542,10 +541,8 @@ def _oc_models():
     if not oc:
         return []
     out = []
-    for prov in ("opencode", "google", "openrouter", "deepseek"):
+    for prov in ("opencode", "google", "openrouter"):
         if prov == "google" and not key_get("gemini"):
-            continue
-        if prov == "deepseek" and not key_get("deepseek"):
             continue
         if prov == "openrouter" and not key_get("openrouter"):
             continue
@@ -563,7 +560,7 @@ def _oc_models():
                 continue
             if prov == "opencode" and not free:
                 continue
-            out.append({"id": m, "free": (free or prov == "google") and prov != "deepseek", "provider": prov})
+            out.append({"id": m, "free": free or prov == "google", "provider": prov})
     return out
 
 
@@ -838,22 +835,9 @@ def key_check(k):
     return True, "Saved, but couldn't reach Anthropic to test it (code %s)." % (code or "none")
 
 
-def deepseek_check(k):
-    """Free check: list DeepSeek's models with the key. Returns (ok, message)."""
-    curl = shutil.which("curl")
-    if not curl:
-        return True, ""
-    r = subprocess.run([curl, "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "20", "-H", "@-",
-                        "https://api.deepseek.com/models"], input="Authorization: Bearer %s\n" % k,
-                       capture_output=True, text=True)
-    if r.stdout.strip() in ("401", "403"):
-        return False, "DeepSeek didn't accept that key. Check it at platform.deepseek.com › API keys."
-    return True, ""
-
-
 def ai_env():
     env = tool_env()
-    for acct in ("gemini", "openrouter", "deepseek"):
+    for acct in ("gemini", "openrouter"):
         k = key_get(acct)
         if k:
             env[KEY_ENV[acct]] = k
@@ -875,8 +859,7 @@ def connection():
     if ai == "opencode":
         inst = bool(which("opencode"))
         return {"ai": ai, "mode": "free", "ok": inst, "installed": inst, "model": s.get("ocModel"),
-                "keys": {"gemini": bool(key_get("gemini")), "openrouter": bool(key_get("openrouter")),
-                         "deepseek": bool(key_get("deepseek"))},
+                "keys": {"gemini": bool(key_get("gemini")), "openrouter": bool(key_get("openrouter"))},
                 "detail": ("Model: " + (s.get("ocModel") or "")) if inst else "Not installed yet"}
     if s["connection"] == "apikey":
         ok = bool(key_get())
@@ -1649,9 +1632,9 @@ class H(BaseHTTPRequestHandler):
                     s[k] = (b.get(k) or "").strip()[:120]
             save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True})
-        if path == "/api/freekey":  # provider keys for OpenCode: Google AI Studio (Gemini), OpenRouter or DeepSeek
+        if path == "/api/freekey":  # free provider keys for OpenCode: Google AI Studio (Gemini) or OpenRouter
             acct = b.get("account")
-            if acct not in ("gemini", "openrouter", "deepseek"):
+            if acct not in ("gemini", "openrouter"):
                 return self.send(400, {"error": "Unknown key type."})
             if b.get("delete"):
                 key_delete(acct)
@@ -1661,12 +1644,6 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Google AI Studio keys start with AIza."})
             if acct == "openrouter" and not k.startswith("sk-or-"):
                 return self.send(400, {"error": "OpenRouter keys start with sk-or-."})
-            if acct == "deepseek":
-                if not k.startswith("sk-") or k.startswith(("sk-ant-", "sk-or-")):
-                    return self.send(400, {"error": "DeepSeek keys start with sk- (from platform.deepseek.com › API keys)."})
-                good, msg = deepseek_check(k)
-                if not good:
-                    return self.send(400, {"error": msg})
             try:
                 key_set(k, acct)
             except Exception as e:  # noqa: BLE001
@@ -1720,7 +1697,7 @@ class H(BaseHTTPRequestHandler):
             url = b.get("url") or ""
             host = urlparse(url).hostname or ""
             allowed = ("grittech.io", "claude.ai", "anthropic.com", "claude.com", "openai.com", "chatgpt.com",
-                       "aistudio.google.com", "openrouter.ai", "opencode.ai", "github.com", "platform.deepseek.com")
+                       "aistudio.google.com", "openrouter.ai", "opencode.ai", "github.com")
             if not url.startswith("https://") or not any(host == h or host.endswith("." + h) for h in allowed):
                 return self.send(400, {"error": "That link isn't allowed."})
             if IS_MAC:

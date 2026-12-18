@@ -1,1 +1,2 @@
-• DeepSeek: under OpenCode, add your DeepSeek API key (Settings › AI › Add a key for more models) and pick a DeepSeek model. Low-cost, paid per use.
+• Fixed: Install stopped at "Node.js didn't work" on a new Mac. Install now sets everything up again.
+• Sign in with Claude shows you as signed in, with your email and plan, as soon as you finish in the browser.
