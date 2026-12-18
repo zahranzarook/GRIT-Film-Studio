@@ -306,7 +306,7 @@ jobs:
         run: |
           curl -s "http://127.0.0.1:8795/api/update?force=1" | tee u.json; echo
           python -c "import json;u=json.load(open('u.json'));assert u.get('store') and not u['available'] and not u['canInstall'], u"
-          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/update/install)
+          code=$(curl -s -o resp.txt -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8795/api/update/install)
           test "$code" = 400 || (echo "install answered $code"; exit 1)
 
       - name: Install test inside the package (Install on a fresh PC sets up every tool)
