@@ -2,6 +2,8 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Mac or Windows: the same studio, with the words for each
+const WIN = /Windows/.test(navigator.userAgent), PC = WIN ? "PC" : "Mac";
 let S = { styles: [], groups: {}, voices: [], settings: {}, group: "", q: "", picked: null, polling: {}, unlock: null };
 
 async function api(path, body) {
@@ -132,7 +134,7 @@ async function openProject(pid) {
         ${p.summary && p.status === "ready" ? `<p class="muted">${esc(p.summary)}</p>` : ""}
         ${p.status === "ready" && !p.job ? `
           <label>Ask for changes <textarea id="chg" placeholder="e.g. Make the first 3 seconds punchier. Slow down scene 2. Change the ending to a question." style="min-height:90px"></textarea></label>
-          <div class="row"><button class="btn" id="chgGo">Make changes</button><button class="btn ghost" id="openF">Show in Finder</button></div>` : ""}
+          <div class="row"><button class="btn" id="chgGo">Make changes</button><button class="btn ghost" id="openF">${WIN ? "Show in File Explorer" : "Show in Finder"}</button></div>` : ""}
         ${p.job ? `<div class="row"><button class="btn ghost" id="stop">Stop</button><span class="muted" style="font-size:13px">Stopping keeps the current version.</span></div>` : ""}
         ${!p.job && p.status !== "ready" && p.session ? `<label>Try again with a note <input id="chg" type="text" placeholder="e.g. Keep going and finish the render"></label><div class="row"><button class="btn" id="chgGo">Continue</button></div>` : ""}
         <details style="margin-top:14px"><summary class="muted">Script</summary><pre class="log">${esc(p.script || ("Topic: " + p.topic))}</pre></details>
@@ -199,7 +201,7 @@ async function renderConnect() {
       <label>If it shows you a code, paste it here <div class="row" style="margin-top:6px"><input type="text" class="codeIn" placeholder="Code"><button class="btn" data-act="code">Send</button></div></label>`
     : `<button class="btn" data-act="${act}" ${c.installed === false ? "disabled title='Install first'" : ""}>Sign in with ${who}</button>`;
   let body = "";
-  if (!cur.id) body = `<p class="muted" style="margin-top:12px">Pick one above. It's set up inside the studio, separate from anything else on this Mac.</p>`;
+  if (!cur.id) body = `<p class="muted" style="margin-top:12px">Pick one above. It's set up inside the studio, separate from anything else on this ${PC}.</p>`;
   else if (cur.installing) body = `<div class="linked"><span class="muted">Installing ${esc(cur.name)}… (about a minute)</span></div>`;
   else if (cur.problem) body = `<p class="bad">Couldn't install ${esc(cur.name)}: ${esc(cur.problem)}</p><button class="btn" data-act="pick" data-ai="${cur.id}">Try again</button>`;
   else if (cur.id === "claude") body = (c.ok && !S.switching) ? `
@@ -207,7 +209,7 @@ async function renderConnect() {
       <div class="row" style="margin:0"><button class="btn ghost" data-act="switch">Change</button>${c.mode === "apikey" ? `<button class="btn ghost" data-act="delkey">Remove key</button>` : `<button class="btn ghost" data-act="logout">Sign out</button>`}</div></div>` : `
     <div class="choices">
       <div class="choice"><h3>My Claude plan</h3><p class="muted">Pro or Max. Uses your plan's limits, no extra bill.</p>${signIn("Claude", "login")}</div>
-      <div class="choice"><h3>API key</h3><p class="muted">From the Claude Console. Paid per video; kept in your Mac's Keychain.</p>
+      <div class="choice"><h3>API key</h3><p class="muted">From the Claude Console. Paid per video; ${WIN ? "kept encrypted on this PC" : "kept in your Mac's Keychain"}.</p>
         <div class="row" style="margin-top:0"><input type="password" class="keyIn" placeholder="sk-ant-…" autocomplete="off"><button class="btn" data-act="key">Save</button></div></div>
     </div>${c.ok ? `<div class="row"><button class="btn ghost" data-act="cancel">Cancel</button></div>` : ""}`;
   else if (cur.id === "codex") body = c.ok ? `
@@ -247,10 +249,10 @@ document.addEventListener("click", async e => {
     if (act === "login-codex") { await api("/api/connect/login", { ai: "codex" }); toast("A browser window opened. Sign in to ChatGPT there."); }
     if (act === "code") { await api("/api/connect/code", { code: box.querySelector(".codeIn").value }); toast("Code sent."); }
     if (act === "key") { const r = await api("/api/key", { key: box.querySelector(".keyIn").value }); toast(r.message || "Key saved."); S.switching = false; }
-    if (act === "free") { await api("/api/freekey", { account: b.dataset.acct, key: box.querySelector(".free-" + b.dataset.acct).value }); toast("Key saved in your Keychain."); }
-    if (act === "delfree") { if (!confirm("Remove this key from your Keychain?")) return; await api("/api/freekey", { account: b.dataset.acct, delete: true }); }
-    if (act === "delkey") { if (!confirm("Remove the API key from your Keychain?")) return; await api("/api/key", { delete: true }); toast("Key removed."); }
-    if (act === "logout") { if (!confirm("Sign out on this Mac?")) return; await api("/api/connect/logout", {}); toast("Signed out."); }
+    if (act === "free") { await api("/api/freekey", { account: b.dataset.acct, key: box.querySelector(".free-" + b.dataset.acct).value }); toast(WIN ? "Key saved, encrypted on this PC." : "Key saved in your Keychain."); }
+    if (act === "delfree") { if (!confirm(WIN ? "Remove this key?" : "Remove this key from your Keychain?")) return; await api("/api/freekey", { account: b.dataset.acct, delete: true }); }
+    if (act === "delkey") { if (!confirm(WIN ? "Remove the API key?" : "Remove the API key from your Keychain?")) return; await api("/api/key", { delete: true }); toast("Key removed."); }
+    if (act === "logout") { if (!confirm("Sign out on this " + PC + "?")) return; await api("/api/connect/logout", {}); toast("Signed out."); }
     if (act === "switch") S.switching = true;
     if (act === "cancel") S.switching = false;
   } catch (err) { toast(err.message); }
@@ -334,8 +336,8 @@ async function loadUnlock() {
   bar.innerHTML = u.unlocked ? "" : `<span>${LOCK} <b>${u.free.length} styles are free.</b> <span class="muted">Unlock all ${total}, plus every new style, for ${esc(u.price)} once.</span></span><button class="btn" data-unlock="open">Unlock all styles</button>`;
   const box = $("#unlockBox");
   if (box) box.innerHTML = u.unlocked
-    ? `<p><b class="ok">✓ All styles unlocked</b> <span class="muted">· order ${esc(u.order)}</span></p><p class="muted">Every new style is included. Reinstalling on this Mac keeps it unlocked.</p>`
-    : `<p class="muted">${u.free.length} styles are free. One payment of ${esc(u.price)} unlocks all ${total}, plus every new style, on this Mac. No account and no subscription.</p>
+    ? `<p><b class="ok">✓ All styles unlocked</b> <span class="muted">· order ${esc(u.order)}</span></p><p class="muted">Every new style is included. Reinstalling on this ${PC} keeps it unlocked.</p>`
+    : `<p class="muted">${u.free.length} styles are free. One payment of ${esc(u.price)} unlocks all ${total}, plus every new style, on this ${PC}. No account and no subscription.</p>
       <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button></div>`;
   const w = $("#unlockWait");
   if (w) w.innerHTML = payLine(u);
@@ -350,7 +352,7 @@ function unlockSheet(s) {
   openSheet(`<div id="unlockSheet" class="unlock">
     ${s ? `<div class="hero"><img src="/docs/cards/${s.id}.webp" alt=""><span class="lock">${LOCK} ${esc(s.name)}</span></div>` : ""}
     <h2>Unlock all ${total} styles</h2>
-    <p class="muted">${s ? `<b>${esc(s.name)}</b> comes with the full set. ` : ""}Pay ${esc(u.price)} once and every style is yours on this Mac, including every new style we add. No account, no subscription.</p>
+    <p class="muted">${s ? `<b>${esc(s.name)}</b> comes with the full set. ` : ""}Pay ${esc(u.price)} once and every style is yours on this ${PC}, including every new style we add. No account, no subscription.</p>
     <div class="peek">${peek.map(x => `<img src="/docs/cards/${x.id}.webp" alt="">`).join("")}</div>
     <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button><span class="muted" style="font-size:13px">Secure card payment by Ziina opens in your browser.</span></div>
     <div id="unlockWait">${payLine(u)}</div>
@@ -375,6 +377,7 @@ async function loadUpdate(force) {
   let u;
   try { u = await api("/api/update" + (force ? "?force=1" : "")); }
   catch (e) { if (S.update && UPD_ACTIVE.includes(S.update.install.state)) updPoll = setTimeout(() => loadUpdate(), 1500); return; }
+  if (S.update && S.update.current && u.current !== S.update.current) return location.reload();
   S.update = u; renderUpdate();
   clearTimeout(updPoll);
   updPoll = setTimeout(() => loadUpdate(), UPD_ACTIVE.includes(u.install.state) ? 1000 : 30 * 60 * 1000);
@@ -461,6 +464,10 @@ document.addEventListener("click", e => {
 $("#newBtn").onclick = () => newVideo();
 $("#installBtn").onclick = async () => { await api("/api/setup", {}); S._wasRunning = true; loadStart(true); };
 $("#setupBtn").onclick = async () => { await api("/api/setup", {}); tab("start"); };
+if (WIN) { // Windows words for the This Mac panel
+  $("#pcTitle").textContent = "This PC";
+  $("#pcNote").textContent = "Closing the window stops the studio a few minutes later, unless a video is being made (it finishes first). Quitting stops it now. To remove it, use Settings › Apps in Windows; your finished videos stay.";
+}
 $("#startGo").onclick = async () => { await boot(); tab("gallery"); };
 $("#model").onchange = e => saveSettings({ model: e.target.value });
 // In the Mac app, Quit and Remove go through the app itself (it stops the studio, and can clear everything)
