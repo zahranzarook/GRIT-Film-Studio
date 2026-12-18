@@ -1,2 +1,2 @@
-• Fixed: Install stopped at "Node.js didn't work" on a new Mac. Install now sets everything up again.
-• Sign in with Claude shows you as signed in, with your email and plan, as soon as you finish in the browser.
+• Clearer progress: when you make a video or ask for changes, the video's page shows right away what step it's on, a checklist of the steps, when it was last active (with a warning if it goes quiet for long), your request, and a live log.
+• While changes are being made, the current version stays on the page and playable, and My videos shows "Making changes…".

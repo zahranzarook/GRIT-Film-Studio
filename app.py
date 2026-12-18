@@ -23,7 +23,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1161,6 +1161,21 @@ def friendly(ev):
     return None
 
 
+# Steps a run goes through, for the status section (each run lists only its own steps).
+STEP_LABELS = {"queued": "Waiting to start", "start": "Starting the AI", "narration": "Writing the narration",
+               "voice": "Recording the voice", "scenes": "Designing the scenes", "change": "Making your changes",
+               "check": "Checking every frame", "render": "Rendering the film"}
+
+
+def stage(job, key, text=None):
+    """Move the run to a step: shown in the status section and in the log."""
+    job["stage"] = key
+    job.setdefault("hit", [])
+    if key not in job["hit"]:
+        job["hit"].append(key)
+    job["log"].append(("tool", text or STEP_LABELS[key]))
+
+
 def ai_turn(job, p, prompt, acc, resume=True):
     """One AI turn (writes files only). Streams its progress into the feed. Returns an error text, or ''."""
     ai = job["ai"]
@@ -1232,7 +1247,7 @@ def run_tool(job, args, timeout=3600):
 
 
 def record_voice(job, p, work):
-    job["log"].append(("tool", "Recording the voice"))
+    stage(job, "voice")
     ok, data, err = run_tool(job, [py_wrapper(), os.path.join(ENGINE, "core", "audio", "tts_align.py"), "--script-file",
                                    os.path.join(work, "narration.txt"), "--voice", p["voice"], "--out-wav", os.path.join(work, "out", "voice.wav"),
                                    "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")])
@@ -1266,7 +1281,7 @@ def check_and_render(job, p, work, acc):
     runner = os.path.join(APP_DIR, "engine_run.mjs")
     node = which("node") or "node"
     for rnd in range(4):
-        job["log"].append(("tool", "Checking every frame for problems"))
+        stage(job, "check", "Checking every frame for problems")
         ok, data, err = run_tool(job, [node, runner, "check", html, p["aspect"]], timeout=900)
         if job.get("cancelled"):
             return "Stopped."
@@ -1284,7 +1299,7 @@ def check_and_render(job, p, work, acc):
             return e
     out_mp4, poster, voice = (os.path.join(work, "out", n) for n in ("film.mp4", "poster.webp", "voice.wav"))
     for attempt in range(2):
-        job["log"].append(("tool", "Rendering the film (this is the longest step)"))
+        stage(job, "render", "Rendering the film (this is the longest step)")
         ok, data, err = run_tool(job, [node, runner, "film", html, p["aspect"], out_mp4, poster, voice if os.path.exists(voice) else "-", p["voice"]])
         if job.get("cancelled"):
             return "Stopped."
@@ -1326,7 +1341,12 @@ def run_job(job):
             p["notes"] = ((p.get("notes") or "") + " " + job["note"]).strip()
     orient = "vertical 1080x1920" if p["aspect"] == "9:16" else "horizontal 1920x1080"
     notes = p.get("notes") or "none"
-    job["log"].append(("tool", "Starting %s…" % aname))
+    if kind == "make":
+        job["plan"] = ([] if (p.get("script") or "").strip() else ["narration"]) + ["voice", "scenes", "check", "render"]
+    else:
+        job["plan"] = ["change", "voice", "check", "render"]  # the voice is re-recorded only if the words changed
+    job["plan"] = ["start"] + job["plan"]
+    stage(job, "start", "Starting %s…" % aname)
     err = ""
     try:
         narr = os.path.join(work, "narration.txt")
@@ -1336,7 +1356,7 @@ def run_job(job):
                 with open(narr, "w", encoding="utf-8") as f:
                     f.write(p["script"].strip() + "\n")
             else:
-                job["log"].append(("tool", "Writing the narration"))
+                stage(job, "narration")
                 err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * 2.4),
                                                               seconds=p["seconds"], work=work, engine=ENGINE), acc, resume=False)
                 if not err and not os.path.exists(narr):
@@ -1347,7 +1367,7 @@ def run_job(job):
                 cap, err = record_voice(job, p, work)
             # 3. the scenes
             if not err:
-                job["log"].append(("tool", "Designing the scenes"))
+                stage(job, "scenes")
                 dur = float(cap.get("duration") or p["seconds"])
                 err = ai_turn(job, p, SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient, duration=dur,
                                                           stage=dur + 1.0, cues=cue_lines(cap), notes=notes, work=work),
@@ -1356,8 +1376,10 @@ def run_job(job):
                     err = "%s didn't write the scene file." % aname
         else:
             before = text_hash(narr)
+            stage(job, "change", "Making your changes: " + job["note"][:160])
             err = ai_turn(job, p, CHANGE_PROMPT.format(work=work, engine=ENGINE, note=job["note"]), acc)
             if not err and text_hash(narr) != (p.get("voice_hash") or before):
+                job["log"].append(("tool", "The words changed, so the voice is recorded again"))
                 cap, err = record_voice(job, p, work)
                 if not err:
                     dur = float(cap.get("duration") or p["seconds"])
@@ -1419,6 +1441,39 @@ def worker():
             if p:
                 p["status"], p["error"] = "failed", str(e)
                 save_project(p)
+
+
+def job_status(j):
+    """What the status section shows: the steps, where the run is, and when anything last happened."""
+    now_t = time.time()
+    if j.get("_n") != len(j["log"]):  # a new log line is activity
+        j["_n"], j["_t"] = len(j["log"]), now_t
+    last = j.get("_t") or j["started"]
+    try:  # so is the AI or the render writing files in the video's folder (an AI can think quietly for minutes)
+        work = work_dir(j["project"])
+        for base, dirs, files in os.walk(work):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for f in files:
+                last = max(last, os.path.getmtime(os.path.join(base, f)))
+    except OSError:
+        pass
+    cur, plan, hit = j.get("stage") or "queued", j.get("plan") or [], j.get("hit") or []
+    steps = []
+    for k in plan:
+        if j["status"] == "ready":
+            st = "done" if k in hit else "skipped"
+        elif k == cur:
+            st = "now" if j["status"] in ("working", "queued") else "failed"
+        elif k in hit:
+            st = "done"
+        elif cur in plan and plan.index(k) < plan.index(cur):
+            st = "skipped"
+        else:
+            st = "todo"
+        steps.append({"key": k, "label": STEP_LABELS.get(k, k), "state": st})
+    return {"status": j["status"], "kind": j["kind"], "note": j.get("note", ""), "stage": cur,
+            "stageLabel": STEP_LABELS.get(cur, cur), "steps": steps, "seconds": int(now_t - j["started"]),
+            "idle": max(0, int(now_t - last)), "position": QUEUE.index(j) + 1 if j in QUEUE else 0}
 
 
 def enqueue(project_id, kind, note=""):
@@ -1569,7 +1624,8 @@ class H(BaseHTTPRequestHandler):
             out = []
             for p in projects():
                 live = next((j for j in JOBS.values() if j["project"] == p["id"] and j["status"] in ("queued", "working")), None)
-                out.append(dict(p, job=live["id"] if live else None))
+                out.append(dict(p, job=live["id"] if live else None, jobKind=live["kind"] if live else "",
+                                kept=(live or {}).get("kept") or 0))
             return self.send(200, out)
         m = re.match(r"^/api/jobs/(\w+)$", path)
         if m:
@@ -1577,8 +1633,7 @@ class H(BaseHTTPRequestHandler):
             if not j:
                 return self.send(404, {"error": "no such job"})
             since = int(parse_qs(u.query).get("since", ["0"])[0])
-            return self.send(200, {"status": j["status"], "log": j["log"][since:], "next": len(j["log"]),
-                                   "seconds": int(time.time() - j["started"]), "position": QUEUE.index(j) + 1 if j in QUEUE else 0})
+            return self.send(200, dict(job_status(j), log=j["log"][since:], next=len(j["log"])))
         m = re.match(r"^/api/projects/(\w+)/film$", path)
         if m:
             p = get_project(m.group(1))

@@ -93,10 +93,12 @@ async function loadLibrary() {
   $("#busyDot").hidden = !list.some(p => p.job);
   $("#lib").innerHTML = list.length ? list.map(p => `
     <div class="item" data-p="${p.id}">
-      <div class="thumb" style="${p.status === "ready" ? `background-image:url(/api/projects/${p.id}/poster?t=${encodeURIComponent(p.updated)})` : ""}">${p.status === "ready" ? "" : esc(p.status === "failed" ? "Didn't finish" : "Making…")}</div>
-      <div class="meta"><h3>${esc(p.title)}</h3><span class="badge ${p.status}">${esc(p.status)}</span><span class="badge">${esc(p.aspect)}</span>
+      <div class="thumb" style="${p.status === "ready" ? `background-image:url(/api/projects/${p.id}/poster?t=${encodeURIComponent(p.updated)})` : ""}">${p.job ? `<span class="thumbrun"><span class="pulse"></span>${p.jobKind === "change" ? "Making changes…" : "Making…"}</span>` : p.status === "ready" ? "" : esc(p.status === "failed" ? "Didn't finish" : "Making…")}</div>
+      <div class="meta"><h3>${esc(p.title)}</h3><span class="badge ${p.job ? "working" : p.status}">${esc(p.job ? (p.jobKind === "change" ? "changing" : "working") : p.status)}</span><span class="badge">${esc(p.aspect)}</span>
       <span class="muted" style="font-size:12px">${esc((S.styles.find(s => s.id === p.style) || {}).name || p.style)} · ${esc(p.created)}</span></div>
     </div>`).join("") : `<div class="empty">No videos yet. Press <b>+ New video</b> to make your first one.</div>`;
+  clearTimeout(S.libPoll);
+  if (list.some(p => p.job)) S.libPoll = setTimeout(() => { if ($("#library").classList.contains("on")) loadLibrary(); }, 5000);
 }
 async function openProject(pid) {
   const list = await api("/api/projects");
@@ -105,32 +107,60 @@ async function openProject(pid) {
   const v = p.aspect === "9:16";
   openSheet(`
     <div class="split">
-      <div>${p.status === "ready"
+      <div>${p.job ? `
+        <div class="runbox" id="runbox">
+          <div class="runhead"><span class="pulse"></span><b id="runStage">Starting…</b><span class="muted" id="runTime"></span></div>
+          <p class="runact muted" id="runAct">Waiting for the first update…</p>
+          ${p.jobKind === "change" ? `<p class="runnote" id="runNote"></p>` : ""}
+          <ol class="runsteps" id="runSteps"></ol>
+          <details class="runlog" open><summary class="muted">Live log</summary><div class="feed" id="feed"></div></details>
+        </div>
+        ${p.jobKind === "change" ? `<p class="muted" style="margin:14px 0 6px">Current version (stays until the new one is ready)</p>
+          <video class="preview ${v ? "v" : ""} small" controls src="/api/projects/${p.id}/film?${p.kept ? "v=" + p.kept : encodeURIComponent(p.updated)}"></video>` : ""}`
+        : p.status === "ready"
         ? `<video class="preview ${v ? "v" : ""}" controls src="/api/projects/${p.id}/film?${encodeURIComponent(p.updated)}"></video>`
         : `<div class="feed" id="feed"></div>`}
         ${(p.versions || []).length ? `<div class="versions"><span class="muted">Earlier versions:</span>${p.versions.map(x => `<a class="badge" href="/api/projects/${p.id}/film?v=${x.n}" target="_blank">v${x.n}</a>`).join("")}</div>` : ""}
       </div>
       <div>
         <h2>${esc(p.title)}</h2>
-        <p><span class="badge ${p.status}">${esc(p.status)}</span><span class="badge">${esc(p.aspect)}</span><span class="badge">${esc(st.name)}</span>${p.cost ? `<span class="badge">~$${p.cost}</span>` : ""}</p>
+        <p><span class="badge ${p.job ? "working" : p.status}">${esc(p.job ? (p.jobKind === "change" ? "changing" : "working") : p.status)}</span><span class="badge">${esc(p.aspect)}</span><span class="badge">${esc(st.name)}</span>${p.cost ? `<span class="badge">~$${p.cost}</span>` : ""}</p>
         ${p.error && p.status !== "ready" ? `<p class="bad">${esc(p.error)}</p>` : ""}
         ${p.summary && p.status === "ready" ? `<p class="muted">${esc(p.summary)}</p>` : ""}
-        ${p.status === "ready" ? `
+        ${p.status === "ready" && !p.job ? `
           <label>Ask for changes <textarea id="chg" placeholder="e.g. Make the first 3 seconds punchier. Slow down scene 2. Change the ending to a question." style="min-height:90px"></textarea></label>
           <div class="row"><button class="btn" id="chgGo">Make changes</button><button class="btn ghost" id="openF">Show in Finder</button></div>` : ""}
-        ${p.job ? `<div class="row"><span class="muted" id="jobInfo"></span><button class="btn ghost" id="stop">Stop</button></div>` : ""}
+        ${p.job ? `<div class="row"><button class="btn ghost" id="stop">Stop</button><span class="muted" style="font-size:13px">Stopping keeps the current version.</span></div>` : ""}
         ${!p.job && p.status !== "ready" && p.session ? `<label>Try again with a note <input id="chg" type="text" placeholder="e.g. Keep going and finish the render"></label><div class="row"><button class="btn" id="chgGo">Continue</button></div>` : ""}
         <details style="margin-top:14px"><summary class="muted">Script</summary><pre class="log">${esc(p.script || ("Topic: " + p.topic))}</pre></details>
         <div class="row"><button class="btn ghost" id="del">Remove from list</button></div>
       </div>
     </div>`);
   if ($("#chgGo")) $("#chgGo").onclick = async () => {
-    try { await api(`/api/projects/${pid}/change`, { note: $("#chg").value }); openProject(pid); toast("Making the changes."); } catch (e) { toast(e.message); }
+    try { await api(`/api/projects/${pid}/change`, { note: $("#chg").value }); openProject(pid); loadLibrary(); toast("Making the changes."); } catch (e) { toast(e.message); }
   };
   if ($("#openF")) $("#openF").onclick = () => api(`/api/projects/${pid}/open`, {});
-  if ($("#stop")) $("#stop").onclick = async () => { await api(`/api/projects/${pid}/cancel`, {}); toast("Stopping…"); };
+  if ($("#stop")) $("#stop").onclick = async () => { if (!confirm("Stop this run?")) return; await api(`/api/projects/${pid}/cancel`, {}); toast("Stopping…"); };
   $("#del").onclick = async () => { if (!confirm("Remove this video from the list? The files stay in your videos folder.")) return; await api(`/api/projects/${pid}/delete`, { confirm: true }); closeSheet(); loadLibrary(); };
   if (p.job) follow(p.job, pid);
+}
+const mmss = n => `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+function ago(n) { return n < 5 ? "just now" : n < 60 ? `${n} s ago` : `${Math.floor(n / 60)} min ago`; }
+function renderRun(j) {
+  if (!$("#runbox")) return;
+  const waiting = j.status === "queued";
+  $("#runStage").textContent = waiting ? (j.position > 1 ? `Waiting: #${j.position} in line` : "Starting…")
+    : (j.kind === "change" && j.stage === "change" ? "Making your changes" : j.stageLabel);
+  $("#runTime").textContent = (j.kind === "change" ? "Changes · " : "") + mmss(j.seconds);
+  const act = $("#runAct");
+  if (waiting) { act.textContent = "It starts when the video before it is finished."; act.className = "runact muted"; }
+  else if (j.idle < 180) { act.textContent = `Running. Last activity ${ago(j.idle)}.`; act.className = "runact ok"; }
+  else if (j.idle < 600) { act.textContent = `Still running, quiet for ${ago(j.idle).replace(" ago", "")}. The AI can think for a few minutes before it writes.`; act.className = "runact warn"; }
+  else { act.textContent = `No activity for ${ago(j.idle).replace(" ago", "")}. It may be stuck: you can stop it and ask again.`; act.className = "runact bad"; }
+  $("#runbox").classList.toggle("quiet", !waiting && j.idle >= 600);
+  if ($("#runNote")) $("#runNote").innerHTML = j.note ? `<span class="muted">Your request:</span> ${esc(j.note)}` : "";
+  const icon = { done: "✓", now: "", todo: "", skipped: "–", failed: "!" };
+  $("#runSteps").innerHTML = j.steps.map(x => `<li class="${x.state}"><i>${icon[x.state]}</i>${esc(x.label)}${x.state === "skipped" && x.key === "voice" ? ` <span class="muted">(words unchanged)</span>` : ""}</li>`).join("");
 }
 function follow(jobId, pid) {
   let since = 0;
@@ -142,7 +172,7 @@ function follow(jobId, pid) {
       const feed = $("#feed");
       j.log.forEach(([kind, text]) => { const d = document.createElement("div"); d.className = kind; d.textContent = text; feed.appendChild(d); });
       if (j.log.length) feed.scrollTop = feed.scrollHeight;
-      if ($("#jobInfo")) $("#jobInfo").textContent = j.position ? `Waiting: #${j.position} in line` : `Working · ${Math.floor(j.seconds / 60)}:${String(j.seconds % 60).padStart(2, "0")}`;
+      renderRun(j);
       if (j.status === "working" || j.status === "queued") setTimeout(tick, 1500);
       else { loadLibrary(); setTimeout(() => openProject(pid), 800); }
     } catch (e) { setTimeout(tick, 3000); }

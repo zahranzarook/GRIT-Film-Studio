@@ -208,3 +208,24 @@ table.use td { padding: 9px 8px; border-bottom: 1px solid var(--line); } table.u
 .updatebar .btn { padding-top: 7px; padding-bottom: 7px; }
 #updateBox .row { align-items: center; gap: 10px 14px; flex-wrap: wrap; }
 .notes { line-height: 1.6; margin: 10px 0 4px; }
+
+/* a run's status: what step it's on and whether it's still moving */
+.runbox { border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--rim)); border-radius: 16px; padding: 16px 18px; background: var(--lo); }
+.runbox.quiet { border-color: color-mix(in srgb, var(--danger) 50%, var(--rim)); }
+.runhead { display: flex; align-items: center; gap: 10px; font-size: 17px; }
+.runhead #runTime { margin-left: auto; font: 500 13px "JetBrains Mono", monospace; }
+.pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); flex: none; animation: pulse 1.4s ease-in-out infinite; }
+.runbox.quiet .pulse { background: var(--danger); }
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50% { box-shadow: 0 0 0 7px transparent; } }
+.runact { margin: 8px 0 4px; font-size: 13.5px; } .runact.ok { color: var(--ok); } .runact.warn { color: #d9a441; } .runact.bad { color: var(--danger); }
+.runnote { margin: 8px 0; font-size: 14px; }
+.runsteps { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.runsteps li { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--sub); }
+.runsteps li i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--rim); display: grid; place-items: center; font-style: normal; font-size: 11px; flex: none; }
+.runsteps li.done { color: var(--ink-soft); } .runsteps li.done i { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.runsteps li.now { color: var(--ink); font-weight: 600; } .runsteps li.now i { border-color: var(--accent); border-top-color: transparent; animation: spin 1s linear infinite; }
+.runsteps li.skipped { opacity: .55; } .runsteps li.failed { color: var(--danger); } .runsteps li.failed i { border-color: var(--danger); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.runlog summary { cursor: pointer; font-size: 13px; margin-bottom: 8px; } .runlog .feed { height: 220px; }
+.preview.small { max-height: 300px; width: auto; max-width: 100%; }
+.thumbrun { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 99px; background: color-mix(in srgb, var(--deep) 85%, transparent); color: var(--ink); font-size: 12.5px; }
