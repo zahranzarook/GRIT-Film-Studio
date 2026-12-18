@@ -861,9 +861,11 @@ def _install(d):
             print("update: starting the installer for", d["version"], "with", script, flush=True)
             UPD_INSTALL["state"] = "restarting"
             ps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-            subprocess.Popen([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=0x00000008 | 0x00000200, cwd=HOME)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            out = open(os.path.join(folder, "update.log"), "a")
+            pp = subprocess.Popen([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
+                                  stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                  creationflags=0x00000008 | 0x00000200, cwd=HOME)  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            print("update: installer script started, pid", pp.pid, flush=True)
             threading.Timer(1.0, lambda: os._exit(0)).start()  # the installer replaces the studio once it has stopped
             return
         new = os.path.join(folder, "new")
