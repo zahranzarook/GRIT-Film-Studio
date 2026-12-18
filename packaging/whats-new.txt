@@ -1,2 +1,3 @@
-• Clearer progress: when you make a video or ask for changes, the video's page shows right away what step it's on, a checklist of the steps, when it was last active (with a warning if it goes quiet for long), your request, and a live log.
-• While changes are being made, the current version stays on the page and playable, and My videos shows "Making changes…".
+• 10 styles are free for everyone, with no account. One payment of $9.99 unlocks all 132 styles, and every new style we add: click any locked style, pay through Ziina in your browser, and the studio unlocks by itself.
+• Reinstalling on the same Mac keeps it unlocked, with nothing to type.
+• Videos you've already made stay yours and can still be changed, whatever their style.

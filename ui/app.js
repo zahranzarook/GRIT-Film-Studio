@@ -2,7 +2,7 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let S = { styles: [], groups: {}, voices: [], settings: {}, group: "", q: "", picked: null, polling: {} };
+let S = { styles: [], groups: {}, voices: [], settings: {}, group: "", q: "", picked: null, polling: {}, unlock: null };
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -18,14 +18,16 @@ function closeSheet() { $("#sheet").hidden = true; $("#sheetBody").innerHTML = "
 // ---------------- gallery
 function renderGallery() {
   const g = $("#groups");
-  g.innerHTML = [["", `All ${S.styles.length}`], ...Object.entries(S.groups).map(([k, v]) => [k, `${v} · ${S.styles.filter(s => s.group === k).length}`])]
+  const nFree = S.styles.filter(s => !s.locked).length, anyLocked = nFree < S.styles.length;
+  if (!anyLocked && S.group === "free") S.group = "";
+  g.innerHTML = [["", `All ${S.styles.length}`], ...(anyLocked ? [["free", `Free · ${nFree}`]] : []), ...Object.entries(S.groups).map(([k, v]) => [k, `${v} · ${S.styles.filter(s => s.group === k).length}`])]
     .map(([k, v]) => `<button class="chip ${S.group === k ? "on" : ""}" data-g="${k}">${esc(v)}</button>`).join("");
   const q = S.q.toLowerCase();
-  const list = S.styles.filter(s => (!S.group || s.group === S.group) &&
+  const list = S.styles.filter(s => (!S.group || s.group === S.group || (S.group === "free" && !s.locked)) &&
     (!q || (s.name + " " + s.tagline + " " + s.bestFor.join(" ") + " " + s.groupName + " " + s.tech.join(" ")).toLowerCase().includes(q)));
   $("#grid").innerHTML = list.map(s => `
-    <div class="card" data-style="${s.id}">
-      <img loading="lazy" src="/docs/cards/${s.id}.webp" alt="">
+    <div class="card${s.locked ? " locked" : ""}" data-style="${s.id}">
+      <div class="cimg"><img loading="lazy" src="/docs/cards/${s.id}.webp" alt="">${s.locked ? `<span class="lock">${LOCK} Unlock</span>` : anyLocked ? `<span class="free">Free</span>` : ""}</div>
       <div class="meta"><div class="grp">${esc(s.groupName)}</div><h3>${esc(s.name)}</h3><p>${esc(s.bestFor.slice(0, 3).join(" · ") || s.tagline)}</p>
       <div class="sw">${s.palette.map(c => `<i style="background:${c}"></i>`).join("")}</div></div>
     </div>`).join("") || (S.styles.length ? `<div class="empty">No styles match "${esc(S.q)}".</div>`
@@ -33,6 +35,7 @@ function renderGallery() {
 }
 function styleSheet(id) {
   const s = S.styles.find(x => x.id === id);
+  if (s.locked) return unlockSheet(s);
   openSheet(`
     <div class="split">
       <div><iframe class="preview" src="/styles/${s.id}/demo/index.html?hud=0" title="Live preview"></iframe>
@@ -83,7 +86,7 @@ function newVideo(styleId) {
     const body = { title: $("#nTitle").value, style: S.picked, aspect, voice: $("#nVoice").value, seconds: +$("#nSeconds").value,
       notes: $("#nNotes").value, script: mode === "script" ? $("#nScript").value : "", topic: mode === "topic" ? $("#nTopic").value : "" };
     try { const r = await api("/api/make", body); closeSheet(); tab("library"); openProject(r.project); }
-    catch (e) { toast(e.message); }
+    catch (e) { if (S.styles.find(x => x.id === S.picked && x.locked)) unlockSheet(S.styles.find(x => x.id === S.picked)); else toast(e.message); }
   };
 }
 
@@ -309,10 +312,61 @@ async function loadSettings() {
   $("#defAspect").value = s.aspect; $("#defSeconds").value = s.seconds; $("#libDir").value = s.library;
   const a = await api("/api/app");
   $("#appVer").textContent = a.version ? "v" + a.version : "";
+  loadUnlock();
   $("#modelRow").hidden = s.ai !== "claude";
   $("#removeRow").hidden = !native;
 }
 async function saveSettings(extra) { await api("/api/settings", extra); S.settings = (await api("/api/state")).settings; }
+
+// ---------------- unlock all styles: one payment through Ziina, no account
+const LOCK = `<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5Zm-3 8V7a3 3 0 1 1 6 0v3H9Z"/></svg>`;
+let unlockPoll = null;
+async function loadUnlock() {
+  const was = S.unlock && S.unlock.unlocked;
+  try { S.unlock = await api("/api/unlock"); } catch (e) { return; }
+  const u = S.unlock, total = S.styles.length || 132;
+  if (u.unlocked && !was && S.styles.some(s => s.locked)) {
+    S.styles = await api("/api/styles"); renderGallery();
+    if (u.pay.state === "done" || $("#unlockSheet")) { closeSheet(); toast("All " + total + " styles are unlocked. Thank you!"); }
+  }
+  const bar = $("#unlockBar");
+  bar.hidden = u.unlocked || !S.styles.length;
+  bar.innerHTML = u.unlocked ? "" : `<span>${LOCK} <b>${u.free.length} styles are free.</b> <span class="muted">Unlock all ${total}, plus every new style, for ${esc(u.price)} once.</span></span><button class="btn" data-unlock="open">Unlock all styles</button>`;
+  const box = $("#unlockBox");
+  if (box) box.innerHTML = u.unlocked
+    ? `<p><b class="ok">✓ All styles unlocked</b> <span class="muted">· order ${esc(u.order)}</span></p><p class="muted">Every new style is included. Reinstalling on this Mac keeps it unlocked.</p>`
+    : `<p class="muted">${u.free.length} styles are free. One payment of ${esc(u.price)} unlocks all ${total}, plus every new style, on this Mac. No account and no subscription.</p>
+      <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button></div>`;
+  const w = $("#unlockWait");
+  if (w) w.innerHTML = payLine(u);
+  clearTimeout(unlockPoll);
+  if (u.pay.state === "waiting" && !u.unlocked) unlockPoll = setTimeout(loadUnlock, 3000);
+}
+const payLine = u => u.pay.state === "waiting" ? `<div class="note"><span class="pulse"></span> <b>Finish the payment in your browser.</b> The studio unlocks by itself as soon as it goes through. <button class="btn ghost" data-unlock="buy">Open the payment page again</button></div>`
+  : u.pay.error ? `<div class="note bad">${esc(u.pay.error)}</div>` : "";
+function unlockSheet(s) {
+  const u = S.unlock || { free: [], price: "$9.99", pay: {} }, total = S.styles.length || 132;
+  const peek = S.styles.filter(x => x.locked && (!s || x.id !== s.id)).slice(0, 5);
+  openSheet(`<div id="unlockSheet" class="unlock">
+    ${s ? `<div class="hero"><img src="/docs/cards/${s.id}.webp" alt=""><span class="lock">${LOCK} ${esc(s.name)}</span></div>` : ""}
+    <h2>Unlock all ${total} styles</h2>
+    <p class="muted">${s ? `<b>${esc(s.name)}</b> comes with the full set. ` : ""}Pay ${esc(u.price)} once and every style is yours on this Mac, including every new style we add. No account, no subscription.</p>
+    <div class="peek">${peek.map(x => `<img src="/docs/cards/${x.id}.webp" alt="">`).join("")}</div>
+    <div class="row"><button class="btn" data-unlock="buy">Unlock for ${esc(u.price)}</button><span class="muted" style="font-size:13px">Secure card payment by Ziina opens in your browser.</span></div>
+    <div id="unlockWait">${payLine(u)}</div>
+  </div>`);
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-unlock]"); if (!b) return;
+  const what = b.dataset.unlock;
+  if (what === "open") return unlockSheet();
+  b.disabled = true;
+  try {
+    if (what === "buy") S.unlock = await api("/api/unlock/buy", {});
+    await loadUnlock();
+  } catch (err) { toast(err.message); }
+  finally { b.disabled = false; }
+});
 
 // ---------------- updates: checked in the background, installed inside the app (your data stays)
 let updPoll = null;
@@ -378,6 +432,7 @@ async function boot() {
   if (!st.engine) tab("start"); // styles not installed yet: show Install right away
   S.styles = await api("/api/styles");
   renderGallery();
+  loadUnlock();
   loadLibrary();
   const ready = await loadStart(true);
   if (!ready.installed || !ready.connected) tab("start");
@@ -421,4 +476,5 @@ $("#quitBtn").onclick = async () => {
 };
 $("#saveDefaults").onclick = async () => { await saveSettings({ voice: $("#defVoice").value, aspect: $("#defAspect").value, seconds: +$("#defSeconds").value, library: $("#libDir").value }); toast("Saved."); };
 setInterval(() => { if ($("#library").classList.contains("on") && $("#sheet").hidden) loadLibrary(); }, 5000);
+setInterval(() => { if (S.unlock && !S.unlock.unlocked) loadUnlock(); }, 60000); // a purchase restored in the background shows up
 boot();
