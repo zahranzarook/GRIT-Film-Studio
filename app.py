@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -2317,7 +2317,8 @@ IDLE_LIMIT = int(os.environ.get("FILM_STUDIO_IDLE", "240" if IS_WIN else "90"))
 def busy():
     return (any(j["status"] in ("queued", "working") for j in JOBS.values()) or SETUP["running"]
             or any(v == "installing" for v in AI_SETUP.values()) or LOGIN.get("running")
-            or UPD_INSTALL["state"] in ("downloading", "installing", "restarting"))
+            or UPD_INSTALL["state"] in ("downloading", "installing", "restarting")
+            or PAY["state"] == "waiting")  # paying in the browser: the window may be quiet for a while
 
 
 def watchdog():

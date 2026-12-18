@@ -22,9 +22,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var started = false
     var beat: Timer?
     var quitting = false
+    var awake: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         if ProcessInfo.processInfo.environment["FILM_STUDIO_NO_MOVE"] == nil, offerMoveToApplications() { return }
+        // No App Nap: in the background (paying in the browser, a long render) macOS would slow the heartbeat
+        // below, and the studio stops itself when it hears nothing from the window for a while.
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                      reason: "GRIT Film Studio keeps its studio running")
         buildMenu()
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "studio")       // Quit and Remove from this Mac, from the page

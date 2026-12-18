@@ -1,2 +1,2 @@
-• GRIT Film Studio is now on Windows too (Windows 10 and 11): the same studio, the same 132 styles, Claude, ChatGPT or free models, and the same one-time unlock.
-• On a Mac: small fixes behind the scenes; your videos, sign-ins and unlock stay as they are.
+• Unlock: if you left to pay in your browser and came back later, the Unlock button could say "Load failed". The studio now stays ready while a payment is open, so you can pay whenever you like.
+• Mac: the studio keeps running in the background (for example during a long render) instead of being paused by macOS.
