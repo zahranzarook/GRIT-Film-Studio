@@ -858,6 +858,7 @@ def _install(d):
         UPD_INSTALL["state"] = "installing"
         if IS_WIN:
             script = _win_update_script(z)
+            print("update: starting the installer for", d["version"], "with", script, flush=True)
             UPD_INSTALL["state"] = "restarting"
             ps = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
             subprocess.Popen([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
@@ -880,6 +881,7 @@ def _install(d):
         threading.Timer(1.5, lambda: subprocess.Popen(["/bin/sh", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                       stderr=subprocess.DEVNULL, start_new_session=True, cwd=HOME)).start()
     except Exception as e:  # noqa: BLE001
+        print("update failed:", repr(e), flush=True)
         UPD_INSTALL.update(state="error", error="Couldn't install the update: %s." % (str(e)[:160] or "unknown problem"))
 
 
