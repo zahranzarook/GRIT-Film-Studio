@@ -38,13 +38,17 @@ jobs:
           lipo -create build/arm64 build/x64 -output build/GRITFilmStudio
           lipo -info build/GRITFilmStudio
 
-      - name: Build GRIT Film Studio.app
+      - name: Build GRIT Film Studio.app (signed with Developer ID and notarized when the Apple secrets are set)
+        env:  # set up as in packaging/MAC_SIGNING.md; without them the app is ad-hoc signed (macOS asks users to allow it)
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           python -m pip install --quiet pillow
           NATIVE_BIN=build/GRITFilmStudio NO_ZIP=1 python packaging/build_app.py
-          # Ad-hoc signature: Apple-silicon Macs only run signed code. A Developer ID signature comes later.
-          codesign --force --deep --sign - "dist/GRIT Film Studio.app"
-          codesign --verify --deep --strict "dist/GRIT Film Studio.app"
+          packaging/sign_mac.sh "dist/GRIT Film Studio.app"
           VER=$(python -c "import re;print(re.search(r'APP_VERSION = \"([^\"]+)\"', open('app.py').read()).group(1))")
           echo "VER=$VER" >> "$GITHUB_ENV"
           cd dist && ditto -c -k --keepParent "GRIT Film Studio.app" "GRIT-Film-Studio-mac-$VER.zip"
@@ -265,5 +269,5 @@ jobs:
                                  "page": base + "/tag/" + tag}, **f(z), windows=f(w)), indent=1))
           PY
           cat dist/latest.json
-          { cat packaging/whats-new.txt; echo; echo "Free app from GRIT Technologies (grittech.io), for Mac and Windows. Not yet code-signed: on a Mac, allow it the first time in System Settings › Privacy & Security › Open Anyway; on Windows, click More info › Run anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
+          { cat packaging/whats-new.txt; echo; echo "Free app from GRIT Technologies (grittech.io), for Mac and Windows. The Mac app is signed and notarized by Apple. On Windows, the easiest install is the Microsoft Store; if you run the installer from here and Windows shows a warning, click More info › Run anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
           gh release create "$TAG" dist/*.zip dist/*.exe dist/latest.json --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" --notes-file notes.md --latest

@@ -1,3 +1,2 @@
-• Mac: clicking the "update available" notification now opens GRIT Film Studio (it opened Script Editor before). If notifications are off for the app, the Update now bar in the window still shows.
-• Mac: if the studio stops by itself, the window starts it again instead of showing "The studio isn't running".
-• Mac: Update now closes the app directly, without asking macOS for permission to control it.
+• Mac: GRIT Film Studio is now signed with an Apple Developer ID and notarized by Apple, so it opens like any other app: no more "Open Anyway" in Privacy & Security.
+• Includes everything from 1.8: fast Reels-style pacing set by your brief, and films that use your own audio file.
