@@ -2,8 +2,9 @@
 // Run with node from anywhere; ENGINE_ROOT points at the explainer-video engine.
 //   node engine_run.mjs check <index.html> <aspect>
 //      -> {"passed": bool, "issues": [...]}
-//   node engine_run.mjs film <index.html> <aspect> <out.mp4> <poster.webp> <voice.wav|-> <voice-name>
-//      -> {"ok": true, "duration": ...}   (uses the studio's recorded voice, so the chosen voice is the one you hear)
+//   node engine_run.mjs film <index.html> <aspect> <out.mp4> <poster.webp> <voice.wav|-> <voice-name> [bgm]
+//      -> {"ok": true, "duration": ...}   (uses the studio's recorded voice, so the chosen voice is the one you hear;
+//      bgm "none" when the creator's own audio is the soundtrack, so no music is added under it)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -27,7 +28,7 @@ async function check() {
 }
 
 async function film() {
-  const [outMp4, outPoster, voiceIn, voiceName] = rest;
+  const [outMp4, outPoster, voiceIn, voiceName, bgmOverride] = rest;
   const browser = await launchHeadlessBrowser();
   try {
     const resolved = resolveTargetUrl(target, "", REPO_ROOT);
@@ -67,7 +68,7 @@ async function film() {
       const eventsPath = path.join(work, "events.json");
       fs.writeFileSync(eventsPath, JSON.stringify(meta.events || []));
       const mixArgs = [path.join(REPO_ROOT, "core/audio/mix_master.py"), "--duration", String(meta.duration),
-        "--bgm", meta.bgm || "editorial_pulse", "--events-json", eventsPath, "--out", mixWav];
+        "--bgm", bgmOverride || meta.bgm || "editorial_pulse", "--events-json", eventsPath, "--out", mixWav];
       if (voiceWav && fs.existsSync(voiceWav)) mixArgs.push("--voice", voiceWav);
       execFileSync(resolvePythonBin(), mixArgs, { stdio: "pipe" });
       await renderExplainer({ target, aspect, fps: 30, duration: meta.duration, outMp4, outPoster, audioPath: mixWav, browserInstance: browser });

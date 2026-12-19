@@ -27,6 +27,9 @@ if args[:2] == ["auth", "logout"]:
 prompt = args[args.index("-p") + 1] if "-p" in args else ""
 work = (re.search(r"Work only in this folder: (\S+)", prompt) or re.search(r"(/\S+/studio/\w+)", prompt)).group(1)
 
+if os.environ.get("FAKE_PROMPT_LOG"):  # tests can read what the AI was asked
+    with open(os.environ["FAKE_PROMPT_LOG"], "a") as fh:
+        fh.write("=" * 30 + "\n" + prompt + "\n")
 def emit(o):
     print(json.dumps(o), flush=True)
 

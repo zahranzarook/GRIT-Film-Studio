@@ -1,2 +1,4 @@
-• Unlock: if you left to pay in your browser and came back later, the Unlock button could say "Load failed". The studio now stays ready while a payment is open, so you can pay whenever you like.
-• Mac: the studio keeps running in the background (for example during a long render) instead of being paused by macOS.
+• Faster, Reels-style videos: with no other direction, films now open with a hook in the first second and cut to a new shot every 2–3 seconds, with snappy motion, punch-in zooms and short word-by-word captions. The AI voice reads a little faster too.
+• Your brief decides the pace: write how the video should be cut and move ("a cut every second", "slow and calm", "fast zoom-ins") and the film follows it. The style sets the look, not the timing.
+• Use your own audio: choose "My own audio" in New video and add a voiceover, a song or a video's sound (up to 10 minutes). The film is built to it: cuts land on the words and the beat, and no AI voice or music is added.
+• Timing fix: captions and cuts now line up with the voice exactly (they were a quarter of a second early).

@@ -60,33 +60,56 @@ function newVideo(styleId) {
       <div>
         <label>Title <input id="nTitle" type="text" placeholder="e.g. The man who sold the Eiffel Tower"></label>
         <label>What it says
-          <div class="seg" id="mode"><button class="on" data-m="script">I have a script</button><button data-m="topic">Just a topic</button></div>
+          <div class="seg" id="mode"><button class="on" data-m="script">I have a script</button><button data-m="topic">Just a topic</button><button data-m="audio">My own audio</button></div>
         </label>
+        <div id="audioBox" hidden>
+          <div class="row"><button class="btn ghost" id="pickAudio">Choose audio file</button><span class="muted" id="audioName">Your voiceover, a song or a video's sound. MP3, WAV, M4A, MP4…</span></div>
+          <input id="audioFile" type="file" accept="audio/*,video/mp4,video/quicktime,.mp3,.wav,.m4a,.aac,.flac,.ogg,.mp4,.mov" hidden>
+          <p class="muted" style="font-size:13px">The film is built to your audio: cuts land on the words and the beat. No AI voice is added.</p>
+        </div>
         <textarea id="nScript" placeholder="Paste the narration. Your words are used as they are."></textarea>
         <input id="nTopic" type="text" placeholder="e.g. Why we procrastinate, and the 2-minute rule that fixes it" hidden>
-        <label>Notes for the AI (optional) <input id="nNotes" type="text" placeholder="e.g. end on the question, keep it playful, use my channel colours"></label>
+        <label>Brief for the AI (optional) <textarea id="nNotes" style="min-height:80px" placeholder="How it should look and move, e.g. a cut every second, fast zoom-ins, hold on the logo at the end, playful, use my channel colours. Leave empty for a Reels pace (a cut every 2–3 seconds)."></textarea></label>
       </div>
       <div>
         <label>Style</label>
         <div class="picked" id="pickedBox">${st ? `<img src="/docs/cards/${st.id}.webp"><div><b>${esc(st.name)}</b><br><span class="muted">${esc(st.groupName)}</span></div>` : `<span class="muted">No style yet.</span>`}</div>
         <div class="row"><button class="btn ghost" id="choose">${st ? "Change style" : "Choose a style"}</button></div>
         <label>Format <div class="seg" id="aspect"><button data-a="9:16">Vertical 9:16</button><button data-a="16:9">Horizontal 16:9</button></div></label>
-        <label>Voice <select id="nVoice">${S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
-        <label>Length (seconds) <input id="nSeconds" type="number" min="15" max="600" step="5" value="${s.seconds}"></label>
+        <label id="voiceRow">Voice <select id="nVoice">${S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
+        <label id="lengthRow">Length (seconds) <input id="nSeconds" type="number" min="15" max="600" step="5" value="${s.seconds}"></label>
         <p class="muted" style="font-size:13px">The AI designs the scenes; the studio records the voice, checks every frame and renders the film. Usually 10–30 minutes. You can keep using the app.</p>
         <div class="row"><button class="btn" id="make">Make video</button></div>
       </div>
     </div>`);
-  let mode = "script", aspect = s.aspect;
+  let mode = "script", aspect = s.aspect, audio = null;
   const setAspect = a => { aspect = a; $$("#aspect button").forEach(b => b.classList.toggle("on", b.dataset.a === a)); };
   setAspect(aspect);
   $$("#aspect button").forEach(b => b.onclick = () => setAspect(b.dataset.a));
-  $$("#mode button").forEach(b => b.onclick = () => { mode = b.dataset.m; $$("#mode button").forEach(x => x.classList.toggle("on", x === b)); $("#nScript").hidden = mode !== "script"; $("#nTopic").hidden = mode !== "topic"; });
+  $$("#mode button").forEach(b => b.onclick = () => { mode = b.dataset.m; $$("#mode button").forEach(x => x.classList.toggle("on", x === b)); $("#nScript").hidden = mode === "topic"; $("#nTopic").hidden = mode !== "topic";
+    $("#audioBox").hidden = mode !== "audio"; $("#voiceRow").hidden = $("#lengthRow").hidden = mode === "audio";
+    $("#nScript").placeholder = mode === "audio" ? "Optional: the words in your audio (sharper captions), or the words to show on screen if it's music."
+      : "Paste the narration. Your words are used as they are."; });
+  $("#pickAudio").onclick = () => $("#audioFile").click();
+  $("#audioFile").onchange = async () => {
+    const f = $("#audioFile").files[0];
+    if (!f) return;
+    audio = null; $("#audioName").textContent = "Adding " + f.name + "…"; $("#make").disabled = true;
+    try {
+      const r = await fetch("/api/audio?name=" + encodeURIComponent(f.name), { method: "POST", body: f });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Couldn't add the file.");
+      audio = d; $("#audioName").textContent = d.name + (d.duration ? " · " + mmss(Math.round(d.duration)) : "");
+    } catch (e) { $("#audioName").textContent = "Choose an audio file."; toast(e.message); }
+    $("#make").disabled = false; $("#audioFile").value = "";
+  };
   $("#choose").onclick = () => { closeSheet(); tab("gallery"); toast("Pick a style, then press “Use this style”."); };
   $("#make").onclick = async () => {
     if (!S.picked) return toast("Choose a style first.");
+    if (mode === "audio" && !audio) return toast("Choose your audio file first.");
     const body = { title: $("#nTitle").value, style: S.picked, aspect, voice: $("#nVoice").value, seconds: +$("#nSeconds").value,
-      notes: $("#nNotes").value, script: mode === "script" ? $("#nScript").value : "", topic: mode === "topic" ? $("#nTopic").value : "" };
+      notes: $("#nNotes").value, script: mode !== "topic" ? $("#nScript").value : "", topic: mode === "topic" ? $("#nTopic").value : "",
+      audio: mode === "audio" ? { file: audio.file, name: audio.name } : null };
     try { const r = await api("/api/make", body); closeSheet(); tab("library"); openProject(r.project); }
     catch (e) { if (S.styles.find(x => x.id === S.picked && x.locked)) unlockSheet(S.styles.find(x => x.id === S.picked)); else toast(e.message); }
   };
