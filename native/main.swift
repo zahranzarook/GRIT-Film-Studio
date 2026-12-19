@@ -6,6 +6,7 @@
 import Cocoa
 import WebKit
 import UniformTypeIdentifiers
+import UserNotifications
 import Darwin
 
 let port = ProcessInfo.processInfo.environment["FILM_STUDIO_PORT"] ?? "8795"
@@ -17,7 +18,8 @@ let installMark = dataDir.appendingPathComponent("install.bookmark")
 let keychainService = "GRIT Film Studio"
 let defaultVideos = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Movies/GRIT Film Studio")
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler,
+                         UNUserNotificationCenterDelegate {
     var window: NSWindow!
     var web: WKWebView!
     var started = false
@@ -32,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                       reason: "GRIT Film Studio keeps its studio running")
         buildMenu()
+        UNUserNotificationCenter.current().delegate = self
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "studio")       // Quit and Remove from this Mac, from the page
         config.websiteDataStore = .default()                      // keeps the theme choice (localStorage)
@@ -61,7 +64,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         prepareInstall {
             self.startStudio()
             self.beat = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in self.heartbeat() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { self.checkUpdateNotice() }
+            self.updateTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { _ in self.checkUpdateNotice() }
         }
+    }
+
+    // ---------------------------------------------------------------- "a new version is ready" as this app's notification
+    // Posted by the app itself (not a script), so clicking it opens the studio, not Script Editor.
+    var updateTimer: Timer?
+    func checkUpdateNotice() {
+        DispatchQueue.global().async {
+            guard let d = self.http("GET", "api/update", nil),
+                  let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  (o["available"] as? Bool) == true, let v = o["latest"] as? String, !v.isEmpty,
+                  UserDefaults.standard.string(forKey: "notifiedVersion") != v else { return }
+            let center = UNUserNotificationCenter.current()
+            center.requestAuthorization(options: [.alert, .sound]) { granted, err in
+                if !granted { self.log("update notice not shown (notifications off: \(err?.localizedDescription ?? "not allowed"))"); return }
+                let c = UNMutableNotificationContent()
+                c.title = "GRIT Film Studio update"
+                c.body = "Version \(v) is ready. Click to open the studio, then click Update now."
+                center.add(UNNotificationRequest(identifier: "update-\(v)", content: c, trigger: nil)) { e in
+                    if e == nil { UserDefaults.standard.set(v, forKey: "notifiedVersion") }
+                }
+            }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            self.window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if self.started { self.web.load(URLRequest(url: home)) }   // fresh page: the Update now bar is on it
+        }
+        done()
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound])
     }
 
     // ---------------------------------------------------------------- a deleted and reinstalled app starts brand new
@@ -431,9 +473,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     // If the server stops (Quit the studio, or a restart), show a clear message instead of a blank window.
+    // If the studio stopped by itself, start it again (at most once every 30 seconds, so it can never loop).
+    var lastRestart = Date.distantPast
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        guard started else { return }
-        web.loadHTMLString(loadingPage("The studio isn't running. Quit and open GRIT Film Studio again."), baseURL: nil)
+        guard started, !quitting else { return }
+        // "Update now" stops the studio on purpose (its script leaves the "updating" mark first): wait, don't restart
+        if FileManager.default.fileExists(atPath: dataDir.appendingPathComponent("updating").path) {
+            web.loadHTMLString(loadingPage("Updating GRIT Film Studio… it opens again by itself."), baseURL: nil)
+            return
+        }
+        if Date().timeIntervalSince(lastRestart) > 30 {
+            lastRestart = Date()
+            log("studio not answering: starting it again")
+            started = false
+            web.loadHTMLString(loadingPage("Starting the studio again…"), baseURL: nil)
+            startStudio()
+            return
+        }
+        web.loadHTMLString(loadingPage("The studio isn't running. Quit and open GRIT Film Studio again. " +
+            "If it keeps happening, the details are in ~/.grit-film-studio/server.log"), baseURL: nil)
     }
 
     // ---------------------------------------------------------------- alert() / confirm() / prompt() as Mac dialogs

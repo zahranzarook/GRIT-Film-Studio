@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -769,6 +769,10 @@ def notify_update():
     d = update_available()
     if not d or not IS_MAC:
         return
+    if os.environ.get("FILM_STUDIO_BUNDLE"):
+        # Opened from the Mac app: the app posts the notification itself. One sent from here (osascript) belongs to
+        # Script Editor, so clicking it opened Script Editor instead of the studio.
+        return
     s = load_json(SETTINGS_FILE, {})
     if s.get("notifiedVersion") == d["version"]:
         return
@@ -900,9 +904,9 @@ def _swap_script(dest, new, version):
 DEST=%(dest)s; NEW=%(new)s; DATA=%(data)s; LOG="$DATA/launcher.log"
 echo "$(date) update: installing %(ver)s into $DEST" >>"$LOG"
 touch "$DATA/updating"
-osascript -e 'tell application id "%(bid)s" to quit' >/dev/null 2>&1
 curl -s -m 3 -X POST -H 'Content-Type: application/json' -d '{"force": true}' http://127.0.0.1:%(port)d/api/app/quit >/dev/null 2>&1
-n=0; while pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1 && [ $n -lt 100 ]; do sleep 0.3; n=$((n+1)); done
+pkill -TERM -f "$DEST/Contents/MacOS/" >/dev/null 2>&1
+n=0; while pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1 && [ $n -lt 30 ]; do sleep 0.3; n=$((n+1)); done
 pkill -9 -f "$DEST/Contents/MacOS/" >/dev/null 2>&1
 n=0; while curl -s -m 1 http://127.0.0.1:%(port)d/api/ping 2>/dev/null | grep -q grit-film-studio && [ $n -lt 40 ]; do sleep 0.3; n=$((n+1)); done
 if rsync -a --delete "$NEW/" "$DEST/" >>"$LOG" 2>&1; then

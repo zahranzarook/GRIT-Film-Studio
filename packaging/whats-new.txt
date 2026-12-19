@@ -1,1 +1,3 @@
-• Mac: "Choose audio file" now opens the file picker (it did nothing before), starting on your Desktop. You can pick audio files and videos.
+• Mac: clicking the "update available" notification now opens GRIT Film Studio (it opened Script Editor before). If notifications are off for the app, the Update now bar in the window still shows.
+• Mac: if the studio stops by itself, the window starts it again instead of showing "The studio isn't running".
+• Mac: Update now closes the app directly, without asking macOS for permission to control it.
