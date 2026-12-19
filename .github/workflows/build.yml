@@ -269,5 +269,5 @@ jobs:
                                  "page": base + "/tag/" + tag}, **f(z), windows=f(w)), indent=1))
           PY
           cat dist/latest.json
-          { cat packaging/whats-new.txt; echo; echo "Free app from GRIT Technologies (grittech.io), for Mac and Windows. Not yet code-signed: on a Mac, allow it the first time in System Settings › Privacy & Security › Open Anyway; on Windows, click More info › Run anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
+          { cat packaging/whats-new.txt; echo; echo "Free app from GRIT Technologies (grittech.io), for Mac and Windows. The Mac app is signed and notarized by Apple. On Windows, the easiest install is the Microsoft Store; if you run the installer from here and Windows shows a warning, click More info › Run anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
           gh release create "$TAG" dist/*.zip dist/*.exe dist/latest.json --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" --notes-file notes.md --latest

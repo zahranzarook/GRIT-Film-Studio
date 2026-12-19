@@ -6,7 +6,7 @@ The styles and rendering come from the open-source [explainer-video](https://git
 
 ## Install
 
-1. Unzip and drag **GRIT Film Studio** into Applications. Open it.
+   - It is signed and notarized by Apple (from 1.8.3), so macOS only asks the usual "downloaded from the internet" question.
    - Until the app is signed with an Apple Developer ID, macOS will block it the first time: open **System Settings → Privacy & Security** and click **Open Anyway** (once).
 2. **Install**: one button. The app downloads what it needs into its own folder (`~/.grit-film-studio`): Node.js, ffmpeg, the video engine, a browser for rendering (skipped if you have Chrome), voice tools and Claude Code. No Terminal, no Homebrew, no admin password.
 3. **Connect an AI**, the one that writes and checks each film:
