@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.8.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -67,7 +67,7 @@ VOICES = [  # edge-tts voices (natural, need internet); the engine falls back to
     ("en-IN-PrabhatNeural", "Prabhat · Indian male"), ("en-IN-NeerjaNeural", "Neerja · Indian female"),
 ]
 DEFAULTS = {"library": os.path.expanduser("~/Videos/GRIT Film Studio" if IS_WIN else "~/Movies/GRIT Film Studio"), "connection": "subscription", "model": "",
-            "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45,
+            "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45, "pace": "fast",
             "ai": "", "ocModel": "opencode/big-pickle", "codexModel": ""}
 
 # The AIs that can make films. Each must work on its own: write files, run the render, look at frames, fix problems.
@@ -1408,6 +1408,7 @@ Topic: {topic}
 Creator's notes: {notes}
 Write it to {work}/narration.txt as plain spoken English: about {words} words (about {seconds} seconds read aloud).
 Open with a strong hook in the first sentence, keep it clear and true, and end with a memorable line.
+{style_note}
 Plain text only: no headings, no stage directions, no emojis, no quotation marks around it.
 Don't invent facts, numbers or quotes; if unsure, keep claims general.
 """ + RULES
@@ -1423,7 +1424,7 @@ THE JOB
 - The voice is already recorded: it is {duration:.1f} seconds long. Set the stage duration to {stage:.1f} seconds.
 - Time the scenes and on-screen words to the voice. These are the spoken lines with their start and end times (seconds):
 {cues}
-- Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds.
+{pace}
 - Deterministic: everything is a function of t (no Math.random, no Date.now). Draw headlines and labels with the stage's
   text helpers so the frame check can read them. Keep every word inside the safe area, never overlapping other text.
 - Creator's notes: {notes}
@@ -1452,8 +1453,36 @@ If you change the words, keep them plain spoken English (no headings or stage di
 RETIME_PROMPT = """The narration changed and GRIT Film Studio recorded the new voice: it is {duration:.1f} seconds long.
 Update {work}/index.html so the stage duration is {stage:.1f} seconds and the scenes follow these spoken lines (seconds):
 {cues}
-Keep the style. Only edit index.html.
+Keep the style and keep the cuts on the spoken words.
+{pace}
+Only edit index.html.
 """ + RULES
+
+
+# How fast a film moves. "fast" is how today's Reels, Shorts and TikToks are cut; "calm" is the original explainer pace.
+# wps: narration words per second; rate: edge-tts speaking speed; brief: the rhythm the AI must build the scenes to.
+PACES = {
+    "fast": {"name": "Fast (Reels)", "wps": 2.8, "rate": "+12%", "brief": """- PACE: FAST, like a viral Reel / Short / TikTok. This overrides the engine's "3.5-5 seconds" beat pacing rule.
+  - Hook in the first 1.5 seconds: open mid-action with the boldest visual and a big headline already moving. No slow fade-in,
+    no logo or title card first.
+  - A hard cut or a new shot every 1.2-2.5 seconds, never longer than 3 seconds on the same framing. Plan 8-16 short scenes
+    (resolveScene) and cut on the spoken words: a cut, punch-in or new element when each key word or number is said.
+  - Cuts are fast: drawCutTransition windows of 0.06-0.12 s (flash, shutter or glitch, whatever fits the style), or plain
+    hard cuts. Never cross-fade or fade through black between scenes.
+  - Motion is snappy: elements enter in 0.15-0.35 s with Easing.easeOutExpo / easeOutQuint or spring(), stagger 0.03-0.06 s.
+    No slow drifts or fades longer than 0.4 s. Use computeBeatCamera with the cut times for punch-ins (zoom 1.0 -> 1.08-1.15)
+    and small shakes on impact words, and drawImpactFlash on the biggest beats.
+  - Keep the frame alive: something visibly moves in every frame (camera push, counter ticking, kinetic words), but hold
+    each headline still long enough to read (at least 0.8 s).
+  - Captions: short (1-4 words at a time), large, word-synced, with the key word highlighted.
+  - End on a quick, punchy final frame; no long outro."""},
+    "calm": {"name": "Calm (explainer)", "wps": 2.4, "rate": "+0%",
+             "brief": "- PACE: calm explainer. Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds."},
+}
+
+
+def pace_of(p):
+    return PACES.get(p.get("pace"), PACES["calm"])  # films made before this setting keep their original pace
 
 
 def claude_cmd(prompt, p, resume=None):
@@ -1702,7 +1731,7 @@ def run_tool(job, args, timeout=3600):
 def record_voice(job, p, work):
     stage(job, "voice")
     ok, data, err = run_tool(job, [py_wrapper(), os.path.join(ENGINE, "core", "audio", "tts_align.py"), "--script-file",
-                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--out-wav", os.path.join(work, "out", "voice.wav"),
+                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", pace_of(p)["rate"], "--out-wav", os.path.join(work, "out", "voice.wav"),
                                    "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")])
     if not ok:
         return None, "Couldn't record the voice: " + err
@@ -1810,7 +1839,9 @@ def run_job(job):
                     f.write(p["script"].strip() + "\n")
             else:
                 stage(job, "narration")
-                err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * 2.4),
+                err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * pace_of(p)["wps"]),
+                                                              style_note=("Write it like a viral Reel: short punchy sentences, no filler, "
+                                                                          "a reason to keep watching every few seconds." if p.get("pace") == "fast" else ""),
                                                               seconds=p["seconds"], work=work, engine=ENGINE), acc, resume=False)
                 if not err and not os.path.exists(narr):
                     err = "%s didn't write the narration." % aname
@@ -1823,7 +1854,8 @@ def run_job(job):
                 stage(job, "scenes")
                 dur = float(cap.get("duration") or p["seconds"])
                 err = ai_turn(job, p, SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient, duration=dur,
-                                                          stage=dur + 1.0, cues=cue_lines(cap), notes=notes, work=work),
+                                                          stage=dur + 1.0, cues=cue_lines(cap), notes=notes, work=work,
+                                                          pace=pace_of(p)["brief"]),
                               acc, resume=bool(p.get("session")))
                 if not err and not os.path.exists(os.path.join(work, "index.html")):
                     err = "%s didn't write the scene file." % aname
@@ -1836,7 +1868,7 @@ def run_job(job):
                 cap, err = record_voice(job, p, work)
                 if not err:
                     dur = float(cap.get("duration") or p["seconds"])
-                    err = ai_turn(job, p, RETIME_PROMPT.format(work=work, engine=ENGINE, duration=dur, stage=dur + 1.0, cues=cue_lines(cap)), acc)
+                    err = ai_turn(job, p, RETIME_PROMPT.format(work=work, engine=ENGINE, duration=dur, stage=dur + 1.0, cues=cue_lines(cap), pace=pace_of(p)["brief"]), acc)
         # 4. check every frame, fix, render
         if not err:
             err = check_and_render(job, p, work, acc)
@@ -2114,6 +2146,8 @@ class H(BaseHTTPRequestHandler):
                     s[k] = b[k]
             if b.get("library"):
                 s["library"] = os.path.expanduser(b["library"])
+            if s.get("pace") not in PACES:
+                s["pace"] = "fast"
             save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True})
         if path == "/api/ai/select":
@@ -2245,6 +2279,7 @@ class H(BaseHTTPRequestHandler):
                  "aspect": b.get("aspect") if b.get("aspect") in ("9:16", "16:9") else s["aspect"],
                  "voice": b.get("voice") if b.get("voice") in dict(VOICES) else s["voice"],
                  "seconds": max(15, min(600, int(b.get("seconds") or s["seconds"]))), "script": script[:20000], "topic": topic[:2000],
+                 "pace": b.get("pace") if b.get("pace") in PACES else s.get("pace", "fast"),
                  "notes": (b.get("notes") or "")[:2000], "created": now(), "updated": now(), "status": "queued", "versions": [],
                  "ai": s.get("ai")}
             save_project(p)

@@ -1,2 +1,2 @@
-• Unlock: if you left to pay in your browser and came back later, the Unlock button could say "Load failed". The studio now stays ready while a payment is open, so you can pay whenever you like.
-• Mac: the studio keeps running in the background (for example during a long render) instead of being paused by macOS.
+• Faster videos: new films are now cut like today's Reels, Shorts and TikToks: a hook in the first second, a new shot every 1–2.5 seconds, snappy motion, punch-in zooms and short word-by-word captions. The voice reads a little faster and the script is tighter to match.
+• New Pace choice when you make a video: Fast (Reels) or Calm (explainer), the original slower style. Set your default in Settings › Defaults. Videos you made before keep their original pace when you ask for changes.

@@ -71,13 +71,17 @@ function newVideo(styleId) {
         <div class="picked" id="pickedBox">${st ? `<img src="/docs/cards/${st.id}.webp"><div><b>${esc(st.name)}</b><br><span class="muted">${esc(st.groupName)}</span></div>` : `<span class="muted">No style yet.</span>`}</div>
         <div class="row"><button class="btn ghost" id="choose">${st ? "Change style" : "Choose a style"}</button></div>
         <label>Format <div class="seg" id="aspect"><button data-a="9:16">Vertical 9:16</button><button data-a="16:9">Horizontal 16:9</button></div></label>
+        <label>Pace <div class="seg" id="pace"><button data-p="fast">Fast (Reels)</button><button data-p="calm">Calm (explainer)</button></div></label>
         <label>Voice <select id="nVoice">${S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
         <label>Length (seconds) <input id="nSeconds" type="number" min="15" max="600" step="5" value="${s.seconds}"></label>
         <p class="muted" style="font-size:13px">The AI designs the scenes; the studio records the voice, checks every frame and renders the film. Usually 10–30 minutes. You can keep using the app.</p>
         <div class="row"><button class="btn" id="make">Make video</button></div>
       </div>
     </div>`);
-  let mode = "script", aspect = s.aspect;
+  let mode = "script", aspect = s.aspect, pace = s.pace || "fast";
+  const setPace = v => { pace = v; $$("#pace button").forEach(b => b.classList.toggle("on", b.dataset.p === v)); };
+  setPace(pace);
+  $$("#pace button").forEach(b => b.onclick = () => setPace(b.dataset.p));
   const setAspect = a => { aspect = a; $$("#aspect button").forEach(b => b.classList.toggle("on", b.dataset.a === a)); };
   setAspect(aspect);
   $$("#aspect button").forEach(b => b.onclick = () => setAspect(b.dataset.a));
@@ -85,7 +89,7 @@ function newVideo(styleId) {
   $("#choose").onclick = () => { closeSheet(); tab("gallery"); toast("Pick a style, then press “Use this style”."); };
   $("#make").onclick = async () => {
     if (!S.picked) return toast("Choose a style first.");
-    const body = { title: $("#nTitle").value, style: S.picked, aspect, voice: $("#nVoice").value, seconds: +$("#nSeconds").value,
+    const body = { title: $("#nTitle").value, style: S.picked, aspect, pace, voice: $("#nVoice").value, seconds: +$("#nSeconds").value,
       notes: $("#nNotes").value, script: mode === "script" ? $("#nScript").value : "", topic: mode === "topic" ? $("#nTopic").value : "" };
     try { const r = await api("/api/make", body); closeSheet(); tab("library"); openProject(r.project); }
     catch (e) { if (S.styles.find(x => x.id === S.picked && x.locked)) unlockSheet(S.styles.find(x => x.id === S.picked)); else toast(e.message); }
@@ -311,7 +315,7 @@ async function loadSettings() {
   const s = S.settings;
   $("#model").value = s.model || "";
   $("#defVoice").innerHTML = S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("");
-  $("#defAspect").value = s.aspect; $("#defSeconds").value = s.seconds; $("#libDir").value = s.library;
+  $("#defAspect").value = s.aspect; $("#defPace").value = s.pace || "fast"; $("#defSeconds").value = s.seconds; $("#libDir").value = s.library;
   const a = await api("/api/app");
   $("#appVer").textContent = a.version ? "v" + a.version : "";
   loadUnlock();
@@ -481,7 +485,7 @@ $("#quitBtn").onclick = async () => {
   catch (e) { if (!confirm("A video is being made. Quit anyway? It will stop.")) return; await api("/api/app/quit", { force: true }).catch(() => {}); }
   document.body.innerHTML = '<div class="empty" style="padding-top:120px"><h2>The studio has stopped.</h2><p>Open GRIT Film Studio again to start it.</p></div>';
 };
-$("#saveDefaults").onclick = async () => { await saveSettings({ voice: $("#defVoice").value, aspect: $("#defAspect").value, seconds: +$("#defSeconds").value, library: $("#libDir").value }); toast("Saved."); };
+$("#saveDefaults").onclick = async () => { await saveSettings({ voice: $("#defVoice").value, aspect: $("#defAspect").value, pace: $("#defPace").value, seconds: +$("#defSeconds").value, library: $("#libDir").value }); toast("Saved."); };
 setInterval(() => { if ($("#library").classList.contains("on") && $("#sheet").hidden) loadLibrary(); }, 5000);
 setInterval(() => { if (S.unlock && !S.unlock.unlocked) loadUnlock(); }, 60000); // a purchase restored in the background shows up
 boot();
