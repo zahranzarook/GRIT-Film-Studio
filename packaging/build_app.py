@@ -73,6 +73,7 @@ def build():
         shutil.copy2(os.path.join(ROOT, "packaging", "start.sh"), os.path.join(contents, "Resources", "start.sh"))
     shutil.copy2(os.path.join(ROOT, "app.py"), studio)
     shutil.copy2(os.path.join(ROOT, "engine_run.mjs"), studio)
+    shutil.copy2(os.path.join(ROOT, "audio_in.py"), studio)
     shutil.copytree(os.path.join(ROOT, "ui"), os.path.join(studio, "ui"))
     shutil.copy2(os.path.join(ROOT, "README.md"), studio)
     icon(os.path.join(res, "AppIcon.icns"))

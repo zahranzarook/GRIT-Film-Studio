@@ -67,7 +67,7 @@ VOICES = [  # edge-tts voices (natural, need internet); the engine falls back to
     ("en-IN-PrabhatNeural", "Prabhat · Indian male"), ("en-IN-NeerjaNeural", "Neerja · Indian female"),
 ]
 DEFAULTS = {"library": os.path.expanduser("~/Videos/GRIT Film Studio" if IS_WIN else "~/Movies/GRIT Film Studio"), "connection": "subscription", "model": "",
-            "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45, "pace": "fast",
+            "voice": "en-US-ChristopherNeural", "aspect": "9:16", "seconds": 45,
             "ai": "", "ocModel": "opencode/big-pickle", "codexModel": ""}
 
 # The AIs that can make films. Each must work on its own: write files, run the render, look at frames, fix problems.
@@ -214,6 +214,8 @@ def styles():
 # ---------------------------------------------------------------- tools the app installs for itself
 # Everything goes in ~/.grit-film-studio/tools, so nothing needs Homebrew, Terminal or admin rights.
 TOOLS = os.path.join(HOME, "tools")
+UPLOADS = os.path.join(HOME, "uploads")
+AUDIO_TYPES = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".mp4", ".mov", ".m4v", ".webm")
 BIN = os.path.join(TOOLS, "bin")
 PYLIB = os.path.join(TOOLS, "pylib")
 PKGS = os.path.join(TOOLS, "pkgs")
@@ -1408,7 +1410,8 @@ Topic: {topic}
 Creator's notes: {notes}
 Write it to {work}/narration.txt as plain spoken English: about {words} words (about {seconds} seconds read aloud).
 Open with a strong hook in the first sentence, keep it clear and true, and end with a memorable line.
-{style_note}
+Unless the creator's notes ask for another feel, write it like a viral Reel: short punchy sentences, no filler,
+a reason to keep watching every few seconds.
 Plain text only: no headings, no stage directions, no emojis, no quotation marks around it.
 Don't invent facts, numbers or quotes; if unsure, keep claims general.
 """ + RULES
@@ -1421,13 +1424,11 @@ THE JOB
   Match its look, materials, palette, camera language, typography and caption treatment. Reuse its helper code where it
   fits, but build NEW scenes for this narration; never just retitle the demo.
 - Aspect: {aspect} ({orient}). Make every scene native to this aspect.
-- The voice is already recorded: it is {duration:.1f} seconds long. Set the stage duration to {stage:.1f} seconds.
-- Time the scenes and on-screen words to the voice. These are the spoken lines with their start and end times (seconds):
-{cues}
+- Creator's brief (their own words; follow it): {notes}
+{audio}
 {pace}
 - Deterministic: everything is a function of t (no Math.random, no Date.now). Draw headlines and labels with the stage's
   text helpers so the frame check can read them. Keep every word inside the safe area, never overlapping other text.
-- Creator's notes: {notes}
 
 Write the scene to {work}/index.html (one file, same structure as the demo: it imports from /core/runtime/...).
 Finish with a 2-3 line summary of the film.
@@ -1450,6 +1451,13 @@ Make only those changes. Edit {work}/index.html, and edit {work}/narration.txt o
 If you change the words, keep them plain spoken English (no headings or stage directions).
 """ + RULES
 
+CHANGE_OWN_AUDIO_PROMPT = """The creator wants these changes to the video in {work}: {note}
+Make only those changes, in {work}/index.html. The soundtrack is the creator's own audio and can't change: keep the stage
+duration and keep the film timed to it (the timings are in {work}/out/captions.json: spoken lines, beats and accents;
+they count from the start of the audio, which plays from 0.25 s into the film, so add 0.25 s to each).
+Don't edit narration.txt.
+""" + RULES
+
 RETIME_PROMPT = """The narration changed and GRIT Film Studio recorded the new voice: it is {duration:.1f} seconds long.
 Update {work}/index.html so the stage duration is {stage:.1f} seconds and the scenes follow these spoken lines (seconds):
 {cues}
@@ -1459,30 +1467,67 @@ Only edit index.html.
 """ + RULES
 
 
-# How fast a film moves. "fast" is how today's Reels, Shorts and TikToks are cut; "calm" is the original explainer pace.
-# wps: narration words per second; rate: edge-tts speaking speed; brief: the rhythm the AI must build the scenes to.
-PACES = {
-    "fast": {"name": "Fast (Reels)", "wps": 2.8, "rate": "+12%", "brief": """- PACE: FAST, like a viral Reel / Short / TikTok. This overrides the engine's "3.5-5 seconds" beat pacing rule.
-  - Hook in the first 1.5 seconds: open mid-action with the boldest visual and a big headline already moving. No slow fade-in,
-    no logo or title card first.
-  - A hard cut or a new shot every 1.2-2.5 seconds, never longer than 3 seconds on the same framing. Plan 8-16 short scenes
-    (resolveScene) and cut on the spoken words: a cut, punch-in or new element when each key word or number is said.
-  - Cuts are fast: drawCutTransition windows of 0.06-0.12 s (flash, shutter or glitch, whatever fits the style), or plain
-    hard cuts. Never cross-fade or fade through black between scenes.
-  - Motion is snappy: elements enter in 0.15-0.35 s with Easing.easeOutExpo / easeOutQuint or spring(), stagger 0.03-0.06 s.
-    No slow drifts or fades longer than 0.4 s. Use computeBeatCamera with the cut times for punch-ins (zoom 1.0 -> 1.08-1.15)
-    and small shakes on impact words, and drawImpactFlash on the biggest beats.
-  - Keep the frame alive: something visibly moves in every frame (camera push, counter ticking, kinetic words), but hold
-    each headline still long enough to read (at least 0.8 s).
-  - Captions: short (1-4 words at a time), large, word-synced, with the key word highlighted.
-  - End on a quick, punchy final frame; no long outro."""},
-    "calm": {"name": "Calm (explainer)", "wps": 2.4, "rate": "+0%",
-             "brief": "- PACE: calm explainer. Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds."},
-}
+# How a film is cut and how things move. The creator's brief decides; the style is the look, not a set of timing rules.
+# Films made before 1.8 keep the calm pace they were made with when the creator asks for changes.
+PACING = """- PACING AND MOTION: the creator's brief decides, not the engine or the style.
+  - If the brief says how it should be cut or move (for example "a cut every second", "slow and calm", "hold on the logo
+    for 5 seconds", "fast zoom-ins", "no text"), do exactly that. It overrides every pacing, beat, act-count or timing
+    rule in SKILL.md, STYLE.md and the demo.
+  - The style sets the look: palette, materials, typography, camera language, caption treatment. Its timings and number
+    of acts are examples, not rules.
+  - If the brief says nothing about pace, make it feel like today's Reels: a hook in the first 1.5 seconds (open
+    mid-action, no slow fade-in or title card), a cut or new shot every 2-3 seconds landing on the spoken words (or on
+    the beat), snappy motion (elements enter in 0.2-0.4 s with Easing.easeOutExpo / easeOutQuint or spring(), no fades
+    longer than 0.5 s, fast drawCutTransition windows of about 0.1 s or hard cuts), computeBeatCamera punch-ins on the cut
+    times, something moving in every frame, short word-synced captions, and a quick punchy ending.
+  - Whatever the pace, hold each headline long enough to read."""
+LEGACY_PACING = "- Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds."
 
 
-def pace_of(p):
-    return PACES.get(p.get("pace"), PACES["calm"])  # films made before this setting keep their original pace
+def pacing(p):
+    return PACING if p.get("pace") == "brief" else LEGACY_PACING
+
+
+def voice_rate(p):
+    return "+10%" if p.get("pace") == "brief" else "+0%"  # a little quicker, like Reels voiceovers
+
+
+def times(xs, limit):
+    """A list of times for a prompt, thinned evenly to at most `limit` numbers."""
+    xs = list(xs or [])
+    if len(xs) > limit:
+        step = len(xs) / float(limit)
+        xs = [xs[int(i * step)] for i in range(limit)]
+    return ", ".join("%.2f" % (float(x) + AUDIO_START) for x in xs) or "none found"
+
+
+def audio_brief(p, cap, stage_s):
+    """The part of the scene prompt that says what the film is timed to."""
+    dur = float(cap.get("duration") or p["seconds"])
+    stage_s = max(stage_s, dur + AUDIO_START + 0.5)
+    if not p.get("audio"):
+        return ("- The voice is already recorded: it is %.1f seconds long. Set the stage duration to %.1f seconds.\n"
+                "- Time the scenes and on-screen words to the voice. These are the spoken lines with their start and end "
+                "times in the film (seconds):\n%s") % (dur, stage_s, cue_lines(cap))
+    beats = cap.get("beats") or []
+    rows = ["- The soundtrack is the creator's OWN AUDIO (%s), already final: %.1f seconds. Set the stage duration to %.1f seconds."
+            % (p["audio"].get("name") or "their file", dur, stage_s),
+            "  Build the film around it. Don't write narration, don't set EXPLAINER_META.narration, and add no sound effects "
+            "(EXPLAINER_META.events empty) unless the brief asks for them."]
+    if cap.get("speech"):
+        rows.append("- The words in it, with start and end times in the film (seconds). Time the scenes and on-screen words to them:\n" + cue_lines(cap))
+    else:
+        text = (p.get("script") or p.get("topic") or "").strip()
+        rows.append("- The audio is music with no spoken words. The film's on-screen words and story come from the creator: "
+                    + (text[:3000] if text else "the brief above (keep words few and big)."))
+    if beats:
+        rows.append("- Music: about %s BPM. Beat times in the film (seconds): %s" % (cap.get("bpm") or "?", times(beats, 160)))
+        rows.append("  Strongest hits (drops, big drums): %s" % times(cap.get("accents"), 40))
+        rows.append("  Put cuts, punch-ins and text pops ON these beats (unless the brief says otherwise): pick beats that give "
+                    "the brief's rhythm (default: every 2-3 seconds), and the biggest moments on the strongest hits.")
+    elif not cap.get("speech"):
+        rows.append("- No steady beat was found: cut on the changes you'd expect in it, at the brief's rhythm (default every 2-3 seconds).")
+    return "\n".join(rows)
 
 
 def claude_cmd(prompt, p, resume=None):
@@ -1644,7 +1689,7 @@ def friendly(ev):
 
 
 # Steps a run goes through, for the status section (each run lists only its own steps).
-STEP_LABELS = {"queued": "Waiting to start", "start": "Starting the AI", "narration": "Writing the narration",
+STEP_LABELS = {"queued": "Waiting to start", "start": "Starting the AI", "audio": "Listening to your audio", "narration": "Writing the narration",
                "voice": "Recording the voice", "scenes": "Designing the scenes", "change": "Making your changes",
                "check": "Checking every frame", "render": "Rendering the film"}
 
@@ -1731,7 +1776,7 @@ def run_tool(job, args, timeout=3600):
 def record_voice(job, p, work):
     stage(job, "voice")
     ok, data, err = run_tool(job, [py_wrapper(), os.path.join(ENGINE, "core", "audio", "tts_align.py"), "--script-file",
-                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", pace_of(p)["rate"], "--out-wav", os.path.join(work, "out", "voice.wav"),
+                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", voice_rate(p), "--out-wav", os.path.join(work, "out", "voice.wav"),
                                    "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")])
     if not ok:
         return None, "Couldn't record the voice: " + err
@@ -1742,9 +1787,44 @@ def record_voice(job, p, work):
     return cap, ""
 
 
+def own_audio(job, p, work):
+    """The creator's own audio: convert it, find the beats and transcribe any words (instead of recording a voice)."""
+    stage(job, "audio")
+    src = os.path.join(work, "out", p["audio"]["file"])
+    if not os.path.exists(src):
+        return None, "Your audio file is missing. Make the video again with the file."
+    if not run_ok([py_wrapper(), "-c", "import faster_whisper"], timeout=120)[0]:
+        job["log"].append(("tool", "Installing speech recognition to read the words in your audio (first time only)"))
+        r = subprocess.run([PY_EXE, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "faster-whisper"],
+                           capture_output=True, text=True, timeout=1800)
+        if r.returncode != 0:
+            job["log"].append(("tool", "Speech recognition couldn't be installed, so the film follows the beats and your text"))
+    ok, data, err = run_tool(job, [py_wrapper(), os.path.join(APP_DIR, "audio_in.py"), src, os.path.join(work, "out"),
+                                   "--hint", (p.get("script") or "")[:800], "--models", os.path.join(TOOLS, "whisper")])
+    if not ok:
+        return None, "Couldn't use your audio: " + err
+    if data.get("note"):
+        job["log"].append(("tool", data["note"]))
+    cap = load_json(os.path.join(work, "out", "captions.json"), {})
+    job["log"].append(("tool", "Your audio: %.0f seconds, %s%s" % (
+        cap.get("duration") or 0, "words found" if cap.get("speech") else "music (no words)",
+        ", about %s BPM" % cap["bpm"] if cap.get("bpm") else "")))
+    words = " ".join(c.get("text", "") for c in cap.get("cues") or []).strip()
+    with open(os.path.join(work, "narration.txt"), "w", encoding="utf-8") as fh:
+        fh.write((words or (p.get("script") or "").strip()) + "\n")
+    p["voice_hash"] = text_hash(os.path.join(work, "narration.txt"))
+    return cap, ""
+
+
+# The engine's mixer starts the voice (or the creator's audio) this far into the film, so every time from the audio
+# is moved by it before the AI sees it: cuts and captions then land on what is heard.
+AUDIO_START = 0.25
+
+
 def cue_lines(cap):
     cues = cap.get("cues") or []
-    rows = ["  %.1f-%.1f  %s" % (float(c.get("start", 0)), float(c.get("end", 0)), (c.get("text") or "").strip()) for c in cues[:80]]
+    rows = ["  %.2f-%.2f  %s" % (float(c.get("start", 0)) + AUDIO_START, float(c.get("end", 0)) + AUDIO_START, (c.get("text") or "").strip())
+            for c in cues[:80]]
     return "\n".join(rows) or "  (no timings: spread the scenes evenly)"
 
 
@@ -1782,7 +1862,7 @@ def check_and_render(job, p, work, acc):
     out_mp4, poster, voice = (os.path.join(work, "out", n) for n in ("film.mp4", "poster.webp", "voice.wav"))
     for attempt in range(2):
         stage(job, "render", "Rendering the film (this is the longest step)")
-        ok, data, err = run_tool(job, [node, runner, "film", html, p["aspect"], out_mp4, poster, voice if os.path.exists(voice) else "-", p["voice"]])
+        ok, data, err = run_tool(job, [node, runner, "film", html, p["aspect"], out_mp4, poster, voice if os.path.exists(voice) else "-", p["voice"]] + (["none"] if p.get("audio") else []))
         if job.get("cancelled"):
             return "Stopped."
         if ok and os.path.exists(out_mp4):
@@ -1823,8 +1903,12 @@ def run_job(job):
             p["notes"] = ((p.get("notes") or "") + " " + job["note"]).strip()
     orient = "vertical 1080x1920" if p["aspect"] == "9:16" else "horizontal 1920x1080"
     notes = p.get("notes") or "none"
-    if kind == "make":
+    if kind == "make" and p.get("audio"):
+        job["plan"] = ["audio", "scenes", "check", "render"]
+    elif kind == "make":
         job["plan"] = ([] if (p.get("script") or "").strip() else ["narration"]) + ["voice", "scenes", "check", "render"]
+    elif p.get("audio"):
+        job["plan"] = ["change", "check", "render"]  # their own audio stays as it is
     else:
         job["plan"] = ["change", "voice", "check", "render"]  # the voice is re-recorded only if the words changed
     job["plan"] = ["start"] + job["plan"]
@@ -1834,41 +1918,41 @@ def run_job(job):
         narr = os.path.join(work, "narration.txt")
         if kind == "make":
             # 1. the words
-            if (p.get("script") or "").strip():
+            if p.get("audio"):
+                pass  # the creator's own audio has the words (or is music)
+            elif (p.get("script") or "").strip():
                 with open(narr, "w", encoding="utf-8") as f:
                     f.write(p["script"].strip() + "\n")
             else:
                 stage(job, "narration")
-                err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * pace_of(p)["wps"]),
-                                                              style_note=("Write it like a viral Reel: short punchy sentences, no filler, "
-                                                                          "a reason to keep watching every few seconds." if p.get("pace") == "fast" else ""),
+                err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * 2.7),
                                                               seconds=p["seconds"], work=work, engine=ENGINE), acc, resume=False)
                 if not err and not os.path.exists(narr):
                     err = "%s didn't write the narration." % aname
-            # 2. the voice (the studio records it, so timing is real)
+            # 2. the voice (the studio records it, so timing is real), or the creator's own audio
             cap = None
             if not err:
-                cap, err = record_voice(job, p, work)
+                cap, err = own_audio(job, p, work) if p.get("audio") else record_voice(job, p, work)
             # 3. the scenes
             if not err:
                 stage(job, "scenes")
                 dur = float(cap.get("duration") or p["seconds"])
-                err = ai_turn(job, p, SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient, duration=dur,
-                                                          stage=dur + 1.0, cues=cue_lines(cap), notes=notes, work=work,
-                                                          pace=pace_of(p)["brief"]),
+                err = ai_turn(job, p, SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient,
+                                                          audio=audio_brief(p, cap, dur + 1.0), notes=notes, work=work,
+                                                          pace=pacing(p)),
                               acc, resume=bool(p.get("session")))
                 if not err and not os.path.exists(os.path.join(work, "index.html")):
                     err = "%s didn't write the scene file." % aname
         else:
             before = text_hash(narr)
             stage(job, "change", "Making your changes: " + job["note"][:160])
-            err = ai_turn(job, p, CHANGE_PROMPT.format(work=work, engine=ENGINE, note=job["note"]), acc)
-            if not err and text_hash(narr) != (p.get("voice_hash") or before):
+            err = ai_turn(job, p, (CHANGE_OWN_AUDIO_PROMPT if p.get("audio") else CHANGE_PROMPT).format(work=work, engine=ENGINE, note=job["note"]), acc)
+            if not err and not p.get("audio") and text_hash(narr) != (p.get("voice_hash") or before):
                 job["log"].append(("tool", "The words changed, so the voice is recorded again"))
                 cap, err = record_voice(job, p, work)
                 if not err:
                     dur = float(cap.get("duration") or p["seconds"])
-                    err = ai_turn(job, p, RETIME_PROMPT.format(work=work, engine=ENGINE, duration=dur, stage=dur + 1.0, cues=cue_lines(cap), pace=pace_of(p)["brief"]), acc)
+                    err = ai_turn(job, p, RETIME_PROMPT.format(work=work, engine=ENGINE, duration=dur, stage=dur + 1.0, cues=cue_lines(cap), pace=pacing(p)), acc)
         # 4. check every frame, fix, render
         if not err:
             err = check_and_render(job, p, work, acc)
@@ -2039,6 +2123,44 @@ class H(BaseHTTPRequestHandler):
             return False
         return True
 
+    def upload_audio(self):
+        """The creator's own audio (or a video to take the audio from), sent as the raw request body."""
+        n = int(self.headers.get("Content-Length") or 0)
+        name = os.path.basename(parse_qs(urlparse(self.path).query).get("name", ["audio"])[0])[:120]
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in AUDIO_TYPES:
+            return self.send(400, {"error": "Use an audio file (MP3, WAV, M4A, AAC, FLAC, OGG) or a video (MP4, MOV)."})
+        if not 0 < n <= 500_000_000:
+            return self.send(400, {"error": "The file is empty or bigger than 500 MB."})
+        os.makedirs(UPLOADS, exist_ok=True)
+        for old in os.listdir(UPLOADS):  # uploads that never became a video
+            if time.time() - os.path.getmtime(os.path.join(UPLOADS, old)) > 86400:
+                os.remove(os.path.join(UPLOADS, old))
+        token = uuid.uuid4().hex[:12] + ext
+        dest = os.path.join(UPLOADS, token)
+        with open(dest, "wb") as fh:
+            left = n
+            while left > 0:
+                chunk = self.rfile.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                fh.write(chunk)
+                left -= len(chunk)
+        dur = 0.0
+        probe = which("ffprobe")
+        if probe:
+            r = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", dest],
+                               capture_output=True, text=True, timeout=60)
+            try:
+                dur = float(r.stdout.strip())
+            except ValueError:
+                os.remove(dest)
+                return self.send(400, {"error": "This file has no audio the studio can read."})
+        if dur > 600:
+            os.remove(dest)
+            return self.send(400, {"error": "Use audio up to 10 minutes long."})
+        return self.send(200, {"file": token, "name": name, "duration": round(dur, 1)})
+
     def body(self):
         n = int(self.headers.get("Content-Length") or 0)
         if n > 2_000_000:
@@ -2138,6 +2260,8 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith(("/api/key", "/api/freekey", "/api/connect", "/api/ai/")):
             bust()
         path = urlparse(self.path).path
+        if path == "/api/audio":
+            return self.upload_audio()
         b = self.body()
         if path == "/api/settings":
             s = load_json(SETTINGS_FILE, {})
@@ -2146,8 +2270,6 @@ class H(BaseHTTPRequestHandler):
                     s[k] = b[k]
             if b.get("library"):
                 s["library"] = os.path.expanduser(b["library"])
-            if s.get("pace") not in PACES:
-                s["pace"] = "fast"
             save_json(SETTINGS_FILE, s)
             return self.send(200, {"ok": True})
         if path == "/api/ai/select":
@@ -2270,18 +2392,26 @@ class H(BaseHTTPRequestHandler):
             if locked(style):
                 return self.send(402, {"error": "This style comes with the full set. Unlock all styles for %s once to use it." % UNLOCK_PRICE, "code": "locked"})
             script, topic = (b.get("script") or "").strip(), (b.get("topic") or "").strip()
-            if not script and not topic:
-                return self.send(400, {"error": "Add a script or a topic."})
+            audio = b.get("audio") or {}
+            up = os.path.join(UPLOADS, audio.get("file") or "")
+            if audio and not (re.match(r"^[0-9a-f]{12}\.[a-z0-9]{2,5}$", audio.get("file") or "") and os.path.exists(up)):
+                return self.send(400, {"error": "Your audio file is gone. Choose it again."})
+            if not script and not topic and not audio:
+                return self.send(400, {"error": "Add a script, a topic or your own audio."})
             if not connection()["ok"]:
                 return self.send(400, {"error": "Pick and connect an AI first (Settings › AI)."})
             s = settings()
-            p = {"id": uuid.uuid4().hex[:10], "title": slug(b.get("title") or topic or script[:40]), "style": style,
+            p = {"id": uuid.uuid4().hex[:10], "style": style,
+                 "title": slug(b.get("title") or topic or script[:40] or os.path.splitext(audio.get("name") or "")[0] or "My video"),
                  "aspect": b.get("aspect") if b.get("aspect") in ("9:16", "16:9") else s["aspect"],
                  "voice": b.get("voice") if b.get("voice") in dict(VOICES) else s["voice"],
                  "seconds": max(15, min(600, int(b.get("seconds") or s["seconds"]))), "script": script[:20000], "topic": topic[:2000],
-                 "pace": b.get("pace") if b.get("pace") in PACES else s.get("pace", "fast"),
-                 "notes": (b.get("notes") or "")[:2000], "created": now(), "updated": now(), "status": "queued", "versions": [],
+                 "pace": "brief", "notes": (b.get("notes") or "")[:4000], "created": now(), "updated": now(), "status": "queued", "versions": [],
                  "ai": s.get("ai")}
+            if audio:
+                p["audio"] = {"file": "own-audio" + os.path.splitext(up)[1], "name": (audio.get("name") or "")[:120]}
+                os.makedirs(os.path.join(work_dir(p["id"]), "out"), exist_ok=True)
+                shutil.move(up, os.path.join(work_dir(p["id"]), "out", p["audio"]["file"]))
             save_project(p)
             job = enqueue(p["id"], "make")
             return self.send(200, {"project": p["id"], "job": job["id"]})
