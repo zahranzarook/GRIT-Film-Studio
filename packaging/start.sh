@@ -5,6 +5,7 @@
 APP="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$APP/Contents/Resources/studio"
 export FILM_STUDIO_BUNDLE="$APP"   # where the app is, so the studio can update it in place
+export PYTHONDONTWRITEBYTECODE=1   # never write into the app: a signed app must stay exactly as Apple notarized it
 DATA="$HOME/.grit-film-studio"
 mkdir -p "$DATA"
 LOG="$DATA/launcher.log"
