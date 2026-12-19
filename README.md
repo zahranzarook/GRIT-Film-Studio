@@ -7,7 +7,7 @@ The styles and rendering come from the open-source [explainer-video](https://git
 ## Install
 
    - It is signed and notarized by Apple (from 1.8.3), so macOS only asks the usual "downloaded from the internet" question.
-   - Until the app is signed with an Apple Developer ID, macOS will block it the first time: open **System Settings → Privacy & Security** and click **Open Anyway** (once).
+   - It's signed with an Apple Developer ID and notarized by Apple, so macOS opens it like any other downloaded app.
 2. **Install**: one button. The app downloads what it needs into its own folder (`~/.grit-film-studio`): Node.js, ffmpeg, the video engine, a browser for rendering (skipped if you have Chrome), voice tools and Claude Code. No Terminal, no Homebrew, no admin password.
 3. **Connect an AI**, the one that writes and checks each film:
    - **Claude** (recommended, best films): **Sign in with Claude** to use your Pro or Max plan, or paste an **API key** from the Claude Console (kept in your Mac's Keychain). Claude's free plan doesn't include Claude Code, so it can't be used here.
