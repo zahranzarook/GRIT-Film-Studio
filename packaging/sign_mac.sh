@@ -38,6 +38,12 @@ security create-keychain -p "$KCPW" "$KC"
 security set-keychain-settings -lut 21600 "$KC"
 security unlock-keychain -p "$KCPW" "$KC"
 security import "$WORK/cert.p12" -k "$KC" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+# Apple's "Developer ID Certification Authority" (G2) intermediate: without it the certificate has no chain to Apple's
+# root, and find-identity reports 0 valid identities. The .p12 holds only our certificate, so fetch it from Apple.
+curl -fsSL --retry 3 -o "$WORK/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+openssl x509 -inform DER -in "$WORK/DeveloperIDG2CA.cer" -noout -subject | grep -q 'Developer ID Certification Authority' \
+  || { echo "::error::Downloaded DeveloperIDG2CA.cer is not Apple's Developer ID intermediate"; exit 1; }
+security import "$WORK/DeveloperIDG2CA.cer" -k "$KC" -t cert
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCPW" "$KC" >/dev/null
 security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
 IDENTITY="$(security find-identity -v -p codesigning "$KC" | grep -o '"Developer ID Application: [^"]*"' | head -1 | tr -d '"')"
