@@ -5,6 +5,7 @@
 // A deleted and reinstalled app starts brand new; Settings › Remove from this Mac clears everything.
 import Cocoa
 import WebKit
+import UniformTypeIdentifiers
 import Darwin
 
 let port = ProcessInfo.processInfo.environment["FILM_STUDIO_PORT"] ?? "8795"
@@ -456,6 +457,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         a.accessoryView = field
         a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancel")
         a.beginSheetModal(for: window) { r in completionHandler(r == .alertFirstButtonReturn ? field.stringValue : nil) }
+    }
+
+    // ---------------------------------------------------------------- <input type="file"> as the Mac's Open panel
+    // WebKit shows no file picker on its own: without this, "Choose audio file" does nothing.
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.allowedContentTypes = [.audio, .movie]  // the only file the studio asks for is your own audio (or a video's sound)
+        panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+        panel.message = "Choose a voiceover, a song or a video"
+        panel.prompt = "Use this file"
+        panel.beginSheetModal(for: window) { r in completionHandler(r == .OK ? panel.urls : nil) }
     }
 
     // ---------------------------------------------------------------- menus (Edit is needed for copy and paste in text fields)
