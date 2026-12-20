@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.3"
+APP_VERSION = "1.9.4"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1521,11 +1521,12 @@ Read {engine}/skills/explainer-video/SKILL.md (Step 3 is how to author the scene
 style is chosen) and the voice, mixing, QA and render steps (GRIT Film Studio does those itself).
 
 THE JOB
-- Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html closely.
-  Match its look, materials, palette, camera language, typography and caption treatment. Its look IS the product: if
-  the demo builds 3D or layered 2.5D shots (geometry, lights, shadows, textures, a moving camera), every shot of yours is
-  built the same way, never flat boxes and plain text on a background. Start from the demo's rendering and helper code
-  and replace its shots with NEW ones for this narration; never just retitle the demo, never a simpler rewrite.
+- Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html for its
+  LOOK only: how things are built and drawn (3D or flat, geometry, materials, lighting, textures), palette, typography
+  and caption treatment. If it builds 3D or layered 2.5D shots, yours are built that way too, never flat boxes and plain
+  text on a background. Everything else in the style is just an example, not a rule: its story, sets, props, characters,
+  shot order, edit table and timings. Reuse its helper code freely, but the content comes from THIS narration: build
+  the people, places, objects and actions it names (MOTION RULE 6), in the style's look.
 - Aspect: {aspect} ({orient}). Make every scene native to this aspect.
 - Creator's brief (their own words; follow it): {notes}
 {audio}
@@ -1540,8 +1541,13 @@ Finish with a 2-3 line summary of the film.
 REVIEW_PROMPT = """Director's pass on {work}/index.html. Open it next to {engine}/styles/{style}/demo/index.html and grade
 it honestly against this list. Then edit {work}/index.html to fix everything that falls short (improve it in place; never
 replace it with a smaller or simpler version):
-1. LOOK: a frame of yours would pass as the same series as the demo: the same way of building shots (3D or layered
-   depth, lights, materials, textures, camera moves if the demo has them), palette, typography and caption treatment.
+0. STORY: read the narration sentence by sentence next to your shot list. Every person, place, object, amount and
+   action it names must be visible and moving at the moment it is said (three men: three animated figures; an
+   airport: the airport; millions: piles of money). If a sentence has no picture of its own, or the film leans on the
+   demo's props or on one set, BUILD the missing shots now. This matters more than anything below.
+1. LOOK: a frame of yours has the style's look: the same way of drawing things (3D or layered depth, lights,
+   materials, textures), palette, typography and caption treatment. The look only: the demo's story, sets, props and
+   shot order are not something to copy.
 2. CUTS: a new shot, angle or composition every 1.5-2.5 s unless the creator's brief asks otherwise. Count your shots.
 3. MOTION: the camera never stops, every spoken word arrives with motion at its word time, entrances take 0.2-0.4 s.
 4. FULL FRAME: layered foreground, middle and background in every shot; no empty boxes, blank bars or bare areas.
@@ -1599,16 +1605,29 @@ PACING = """- PACING AND MOTION: the creator's brief decides, not the engine or 
     3. FULL FRAME: every shot fills the whole frame, edge to edge. The main subject covers at least half of it. Build
        depth with layers (background texture or scene, midground subject, foreground particles, light or shapes), so no
        part of the frame is ever an empty flat background with one small thing in it.
-    4. NEVER STILL: the camera always moves (push-in, drift, parallax; computeBeatCamera with punch-ins on the cuts) and
-       something animates in every frame. Nothing sits still for more than half a second.
+    4. NEVER STILL: every 1-2 seconds something new happens on screen: an object flies in, something is built or
+       assembled, a character moves or acts, a thing transforms, breaks or lights up. The camera always moves too
+       (push-in, drift, parallax; computeBeatCamera with punch-ins on the cuts). Nothing sits still for more than half
+       a second.
     5. EVERY WORD MOVES: on-screen words appear exactly when they are spoken, using the per-word times (see below), 1 to
        4 words at a time, big. Each word enters with motion (pop with spring(), slide, scale, type-on, mask reveal) in
        0.15-0.3 s. Key words (numbers, names, results, verbs) get extra: accent colour, larger size, a shake or bounce,
        an underline or highlight that draws on.
-    6. SHOW, DON'T DECORATE: every key noun or number gets its own visual that animates in on the word: an icon, an
-       object, a counter rolling up, a chart that builds, a map, an arrow or diagram. Explain with moving pictures, not
-       with one device screen and a few labels. (A tech topic: cut between the device, full-screen close-ups of its
-       interface, abstract data graphics, diagrams and big kinetic type, never one laptop shot for long.)
+    6. SHOW WHAT'S SAID (the most important rule): the picture tells the story sentence by sentence. Before any code,
+       write a SHOT LIST as a comment at the top of index.html: for every sentence of the narration, its time and
+       exactly what the viewer sees. Everything the words name is built and shown at the moment it is said:
+       - people: "three men walked in" shows three figures walking in, posed and animated (legs stride, arms swing,
+         heads turn, they jump, climb, run, duck), not a static figure or an icon;
+       - places: "inside the airport" cuts to the airport interior (floor, gates, signs, crowd), built in the style;
+       - things and amounts: "millions of dollars" shows money piling up, stacks, bags, a counter rolling up;
+       - actions and events: whatever happens is seen happening (a door bursts open, a truck drives off, a vault spins);
+       - anything described: "a strange object in space" shows that object, designed from the words, not a stock
+         astronaut or planet. Invent and build what the narration describes, even when the style never drew it.
+       The demo's props (its building, car, figure, objects) are only examples of HOW to build in this style. Never
+       reuse them unless the narration mentions them, and never let one set or one prop carry the whole film: each
+       new place or event in the story is a new set. Numbers, dates and names get a big kinetic graphic as well. (A
+       tech topic: cut between the device, full-screen close-ups of its interface, data graphics, diagrams and big
+       kinetic type, never one laptop shot for long.)
     7. PATTERN BREAKS: every 5-7 seconds a bigger moment: a zoom punch, flash, colour flip, scale jump, split screen or
        a shot that breaks the layout.
     8. SPEED: elements enter in 0.2-0.4 s with Easing.easeOutExpo, easeOutQuint, easeOutBack or spring(); no fade longer
