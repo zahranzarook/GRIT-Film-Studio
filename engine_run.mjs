@@ -3,6 +3,9 @@
 // studio's own sound/voice.py and sound/mix.py (real sound effects, the studio voice), not the engine's scripts.
 //   node engine_run.mjs check <index.html> <aspect>
 //      -> {"passed": bool, "issues": [...]}
+//   node engine_run.mjs frames <index.html> <aspect> <out-dir> [step-seconds]
+//      -> {"ok": true, "duration": ..., "times": [...]}  (small screenshots, one every step seconds,
+//      for the studio's variety check)
 //   node engine_run.mjs film <index.html> <aspect> <out.mp4> <poster.webp> <voice.wav|-> <voice-name> [bgm]
 //      -> {"ok": true, "duration": ...}   (uses the studio's recorded voice, so the chosen voice is the one you hear;
 //      bgm "none" when the creator's own audio is the soundtrack, so no music is added under it)
@@ -27,6 +30,38 @@ async function check() {
   const rep = await runReadcheck({ target, aspects: [aspect], samples: 6 });
   const a = (rep.aspects && rep.aspects[aspect]) || {};
   return { passed: !!rep.passed, issues: a.issues || [] };
+}
+
+async function frames() {
+  const [outDir, stepArg] = rest;
+  const step = Number(stepArg) || 1;
+  fs.mkdirSync(outDir, { recursive: true });
+  const [w, h] = aspect === "16:9" ? [1920, 1080] : aspect === "1:1" ? [1080, 1080] : [1080, 1920];
+  const browser = await launchHeadlessBrowser();
+  try {
+    const resolved = resolveTargetUrl(target, "", REPO_ROOT);
+    const srv = await startStaticServer({ rootDir: REPO_ROOT, extraMount: resolved.extraMount });
+    try {
+      const ctx = await browser.newContext({ viewport: { width: w, height: h } });
+      const page = await ctx.newPage();
+      const extraQ = resolved.extraQuery ? `&${resolved.extraQuery}` : "";
+      await page.goto(`${srv.baseUrl}${resolved.urlPath}?aspect=${encodeURIComponent(aspect)}&capture=1${extraQ}`, { waitUntil: "networkidle" });
+      await page.waitForFunction(() => window.READY === true && typeof window.seekTo === "function", null, { timeout: 15000 });
+      const duration = await page.evaluate(() => window.DUR || (window.EXPLAINER_META && window.EXPLAINER_META.duration) || 12);
+      const times = [];
+      for (let t = 0.5; t < duration; t += step) times.push(Math.round(t * 100) / 100);
+      for (let i = 0; i < times.length; i++) {
+        await page.evaluate((sec) => window.seekTo(sec), times[i]);
+        await page.screenshot({ path: path.join(outDir, `f${String(i).padStart(4, "0")}.jpg`), type: "jpeg", quality: 40 });
+      }
+      await ctx.close();
+      return { ok: true, duration, times };
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    await browser.close();
+  }
 }
 
 async function film() {
@@ -121,7 +156,7 @@ async function renderInParts({ browser, outMp4, outPoster, mixWav, duration, wor
 }
 
 try {
-  const out = cmd === "check" ? await check() : cmd === "film" ? await film() : null;
+  const out = cmd === "check" ? await check() : cmd === "film" ? await film() : cmd === "frames" ? await frames() : null;
   if (!out) { console.error("unknown command"); process.exit(2); }
   console.log(JSON.stringify(out));
   process.exit(0);

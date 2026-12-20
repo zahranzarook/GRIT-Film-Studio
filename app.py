@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.9.5"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1540,8 +1540,8 @@ Finish with a 2-3 line summary of the film.
 
 POLISH_LIMIT = 15 * 60  # the polishing pass is a bonus: past this, the first draft is used
 
-REVIEW_PROMPT = """Director's pass on {work}/index.html. Open it next to {engine}/styles/{style}/demo/index.html and grade
-it honestly against this list. Then edit {work}/index.html to fix everything that falls short (improve it in place; never
+REVIEW_PROMPT = """Director's pass on {work}/index.html. {sheet}Open it next to {engine}/styles/{style}/demo/index.html
+and grade it honestly against this list. Then edit {work}/index.html to fix everything that falls short (improve it in place; never
 replace it with a smaller or simpler version):
 0. STORY: read the narration sentence by sentence next to your shot list. Every person, place, object, amount and
    action it names must be visible and moving at the moment it is said (three men: three animated figures; an
@@ -1627,7 +1627,8 @@ PACING = """- PACING AND MOTION: the creator's brief decides, not the engine or 
          astronaut or planet. Invent and build what the narration describes, even when the style never drew it.
        The demo's props (its building, car, figure, objects) are only examples of HOW to build in this style. Never
        reuse them unless the narration mentions them, and never let one set or one prop carry the whole film: each
-       new place or event in the story is a new set. Numbers, dates and names get a big kinetic graphic as well. (A
+       new place or event in the story is a new set. A long film needs just as many shots: a 100-second film has
+       40-60 of them, so never cycle a few layouts; the studio watches the film and sends back one that repeats. Numbers, dates and names get a big kinetic graphic as well. (A
        tech topic: cut between the device, full-screen close-ups of its interface, data graphics, diagrams and big
        kinetic type, never one laptop shot for long.)
     7. PATTERN BREAKS: every 5-7 seconds a bigger moment: a zoom punch, flash, colour flip, scale jump, split screen or
@@ -2278,6 +2279,149 @@ def text_hash(path):
         return ""
 
 
+def contact_sheet(job, p, html, dest):
+    """One picture of the whole film: a frame every second (or so), left to right, top to bottom, so the AI can SEE
+    its film the way a viewer would, not only read its code. Returns True when made."""
+    out = os.path.join(os.path.dirname(html), "out", "_sheet")
+    shutil.rmtree(out, ignore_errors=True)
+    node = which("node") or "node"
+    ok, data, err = run_tool(job, [node, os.path.join(APP_DIR, "engine_run.mjs"), "frames", html, p["aspect"], out, "1"], timeout=900)
+    n = len(data.get("times") or [])
+    made = False
+    if ok and n:
+        cols = 10 if p["aspect"] == "9:16" else 6
+        rows = (n + cols - 1) // cols
+        tw = 1080 // cols
+        th = tw * 16 // 9 if p["aspect"] == "9:16" else (tw if p["aspect"] == "1:1" else tw * 9 // 16)
+        r = subprocess.run([which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-i", os.path.join(out, "f%04d.jpg"), "-vf",
+                            "scale=%d:%d,tile=%dx%d:padding=4:color=white" % (tw, th, cols, rows), "-frames:v", "1", "-q:v", "4", dest],
+                           capture_output=True, timeout=300)
+        made = r.returncode == 0 and os.path.exists(dest)
+    shutil.rmtree(out, ignore_errors=True)
+    return made
+
+
+def improve_scene(job, p, work, acc, prompt, label, what, limit=None):
+    """An optional AI pass over a scene that already works. If it fails, takes too long, guts the file or breaks the
+    scene, the scene as it was is put back, so the film still gets made."""
+    job["log"].append(("tool", label))
+    scene_f = os.path.join(work, "index.html")
+    keep = open(scene_f, encoding="utf-8").read()
+    job["turn_deadline"] = time.time() + (limit or POLISH_LIMIT)
+    try:
+        rev = ai_turn(job, p, prompt, acc, retry=False, rotate=False)
+    finally:
+        job.pop("turn_deadline", None)
+    if job.get("cancelled"):
+        return False
+    if rev or not os.path.exists(scene_f) or os.path.getsize(scene_f) < len(keep.encode("utf-8")) * 0.6 \
+            or not scene_opens(job, p, scene_f):
+        with open(scene_f, "w", encoding="utf-8") as fh:
+            fh.write(keep)
+        job["log"].append(("tool", "%s didn't work out, so the version before it is used" % what))
+        return False
+    return True
+
+
+def uses_three(path):
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return False
+    return 'from "three"' in text or "from 'three'" in text or "three.module" in text
+
+
+def film_variety(job, p, html):
+    """Look at the film one frame a second (like a viewer skimming it) and say what's wrong, in words the AI can act
+    on. Returns (problems, stats)."""
+    out = os.path.join(os.path.dirname(html), "out", "_frames")
+    shutil.rmtree(out, ignore_errors=True)
+    node = which("node") or "node"
+    ok, data, err = run_tool(job, [node, os.path.join(APP_DIR, "engine_run.mjs"), "frames", html, p["aspect"], out, "1"], timeout=900)
+    times = data.get("times") or []
+    if not ok or len(times) < 8:
+        shutil.rmtree(out, ignore_errors=True)
+        return [], {}
+    w, h = 18, 32
+    try:
+        raw = subprocess.run([which("ffmpeg") or "ffmpeg", "-v", "error", "-i", os.path.join(out, "f%04d.jpg"), "-vf",
+                              "scale=%d:%d,format=gray" % (w, h), "-f", "rawvideo", "-"], capture_output=True, timeout=300).stdout
+    except (OSError, subprocess.SubprocessError):
+        raw = b""
+    shutil.rmtree(out, ignore_errors=True)
+    n = w * h
+    frames = [raw[i * n:(i + 1) * n] for i in range(len(raw) // n)]
+    if len(frames) < 8:
+        return [], {}
+    times = times[:len(frames)]
+
+    def diff(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b)) / float(n)
+    groups, same_as = [], []  # each frame: which earlier "picture" it looks like
+    for f in frames:
+        hit = next((i for i, g in enumerate(groups) if diff(f, g) < VARIETY_SAME), None)
+        if hit is None:
+            groups.append(f)
+            hit = len(groups) - 1
+        same_as.append(hit)
+    steps = sorted(diff(frames[i], frames[i + 1]) for i in range(len(frames) - 1))
+    ratio, change = len(groups) / float(len(frames)), steps[len(steps) // 2]
+    stats = {"pictures": len(groups), "samples": len(frames), "ratio": round(ratio, 2), "change": round(change, 1)}
+    problems = []
+    if ratio < VARIETY_MIN_RATIO:
+        repeats, seen = [], {}
+        for t, g in zip(times, same_as):
+            if g in seen and t - seen[g] > 4:
+                repeats.append("%.0fs looks like %.0fs" % (t, seen[g]))
+            seen.setdefault(g, t)
+        problems.append("Only %d different pictures in %d seconds: the same few layouts repeat (%s). Every sentence needs "
+                        "its own new shot, built for what it says." % (len(groups), round(times[-1]), "; ".join(repeats[:12])))
+    if change < VARIETY_MIN_CHANGE:
+        problems.append("From one second to the next the picture barely changes (it looks static). Something new must "
+                        "arrive, be built, move or transform every 1-2 seconds, with real cuts to new shots.")
+    return problems, stats
+
+
+VARIETY_SAME = 12        # two frames this close (mean grey difference, 0-255) are the same picture
+VARIETY_MIN_RATIO = 0.45  # good films: 0.75-1.0 different pictures per sampled second; a few looping layouts: ~0.2
+VARIETY_MIN_CHANGE = 18   # good films change 35-55 between seconds; a static one ~10
+
+WATCH_PROMPT = """GRIT Film Studio watched {work}/index.html one frame per second, like a viewer, and it isn't there yet:
+{problems}
+{sheet}
+Rebuild what's wrong in {work}/index.html (improve it in place; never a smaller or simpler version). Go through the
+narration sentence by sentence and give each one its own shot that SHOWS what it says (MOTION RULE 6), with something
+new every 1-2 seconds. {look}Keep the timing, the words and window.READY working.
+""" + RULES
+
+
+def watch_film(job, p, work, acc):
+    """The studio's own look at the film before the frame check: is it built like the style (3D when the style is 3D),
+    and does the picture really change, shot by shot? If not, the AI gets one more pass with exactly what's wrong."""
+    html = os.path.join(work, "index.html")
+    demo = os.path.join(ENGINE, "styles", p["style"], "demo", "index.html")
+    problems, look = [], ""
+    if uses_three(demo) and not uses_three(html):
+        problems.append("The style is built in 3D (three.js: geometry, lights, materials, a moving camera) but this film "
+                        "is drawn flat in 2D. Rebuild every shot in 3D the way the style's demo does.")
+        look = "Build it in 3D with three.js like %s/styles/%s/demo/index.html. " % (ENGINE, p["style"])
+    vp, stats = film_variety(job, p, html)
+    problems += vp
+    if stats:
+        job["log"].append(("tool", "Watched the film: %d different pictures in %d seconds" % (stats["pictures"], stats["samples"])))
+    if not problems or job.get("cancelled"):
+        return
+    sheet = os.path.join(work, "out", "look.jpg")
+    sheet = ("See it yourself: open the image %s (one frame per second, left to right, top to bottom, from 0.5 s)."
+             % sheet) if contact_sheet(job, p, html, sheet) else ""
+    improve_scene(job, p, work, acc, WATCH_PROMPT.format(work=work, engine=ENGINE, problems="\n".join("- " + x for x in problems), look=look, sheet=sheet),
+                  "The film looks too %s, so the AI rebuilds it" % ("flat" if look else "repetitive"), "The rebuild", limit=20 * 60)
+    if not job.get("cancelled"):
+        vp, stats = film_variety(job, p, html)
+        if stats:
+            job["log"].append(("tool", "Watched it again: %d different pictures in %d seconds" % (stats["pictures"], stats["samples"])))
+
+
 def scene_opens(job, p, html):
     """Does the scene still load and become ready? (A quick look with the frame check after the polishing pass.)"""
     node = which("node") or "node"
@@ -2412,20 +2556,16 @@ def run_job(job):
                     err = scene_file_missing(job, p, work, acc, t_scene, aname, sp)
                 if not err:
                     # every AI tends to stop at a first draft: one more pass against the style and the motion rules
-                    job["log"].append(("tool", "Polishing the scenes against the style and the motion rules"))
-                    keep = open(os.path.join(work, "index.html"), encoding="utf-8").read()
-                    job["turn_deadline"] = time.time() + POLISH_LIMIT
-                    try:
-                        rev = ai_turn(job, p, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"]), acc, retry=False, rotate=False)
-                    finally:
-                        job.pop("turn_deadline", None)
-                    scene_f = os.path.join(work, "index.html")
-                    if rev or not os.path.exists(scene_f) or os.path.getsize(scene_f) < len(keep.encode("utf-8")) * 0.6 \
-                            or (not scene_opens(job, p, scene_f) and not job.get("cancelled")):
-                        # the pass broke or gutted the scene: keep the first draft, the film still gets made
-                        with open(scene_f, "w", encoding="utf-8") as fh:
-                            fh.write(keep)
-                        job["log"].append(("tool", "The polishing pass didn't work out, so the first draft is used"))
+                    sheet = os.path.join(work, "out", "look.jpg")
+                    look = (("FIRST LOOK AT YOUR FILM: open the image %s. It shows one frame per second of the film, left "
+                             "to right, top to bottom (1st frame at 0.5 s, then 1.5 s, 2.5 s...). Judge it with your eyes, "
+                             "like a viewer: does every sentence get its own picture of what it says, does the picture keep "
+                             "changing, is anything flat, empty, repeated, cropped or hard to read? " % sheet)
+                            if contact_sheet(job, p, os.path.join(work, "index.html"), sheet) else "")
+                    improve_scene(job, p, work, acc, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"], sheet=look),
+                                  "Polishing the scenes against the style and the motion rules", "The polishing pass")
+                if not err and not job.get("cancelled"):
+                    watch_film(job, p, work, acc)
         else:
             before = text_hash(narr)
             stage(job, "change", "Making your changes: " + job["note"][:160])
