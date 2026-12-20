@@ -40,6 +40,10 @@ for a manual upload.
 
 Never paste these into a chat or an email; they only go into GitHub secrets.
 
+### 4. Check the keys (optional, changes nothing)
+GitHub › **Actions** › **Build Mac and Windows apps** › **Run workflow**, tick only **Only check the Partner Center
+keys**, then **Run**. A green run means the next release will reach the Store by itself.
+
 ## What happens on a release
 - **Mac and website Windows users:** they get the update inside the app right away.
 - **Store users:** the `store_submit` job uploads the tested Store package, replaces the old package in a new

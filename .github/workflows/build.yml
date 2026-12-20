@@ -17,6 +17,10 @@ on:
         description: 'Build and test only the Microsoft Store package (MSIX)'
         type: boolean
         default: false
+      store_check:
+        description: 'Only check the Partner Center keys (signs in and reads the app; builds and submits nothing)'
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -25,7 +29,7 @@ permissions:
 
 jobs:
   mac:
-    if: ${{ !inputs.only_windows && !inputs.only_store }}
+    if: ${{ !inputs.only_windows && !inputs.only_store && !inputs.store_check }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -126,7 +130,7 @@ jobs:
           path: dist/*.zip
 
   windows:
-    if: ${{ !inputs.only_store }}
+    if: ${{ !inputs.only_store && !inputs.store_check }}
     runs-on: windows-latest
     defaults:
       run:
@@ -428,3 +432,23 @@ jobs:
           msstore reconfigure --tenantId "$STORE_TENANT_ID" --sellerId "$STORE_SELLER_ID" --clientId "$STORE_CLIENT_ID" --clientSecret "$STORE_CLIENT_SECRET"
           msstore publish "$PKG" --appId "$STORE_APP_ID" --replacePackages
           msstore submission status "$STORE_APP_ID" || true
+
+  store_check:
+    if: ${{ inputs.store_check }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+      STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+      STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+    steps:
+      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0  # v1.4
+      - name: Sign in to Partner Center and read GRIT Film Studio (changes nothing)
+        run: |
+          for v in STORE_TENANT_ID STORE_CLIENT_ID STORE_CLIENT_SECRET; do [ -n "${!v}" ] || { echo "::error::secret $v is not set"; exit 1; }; done
+          msstore settings --enableTelemetry false
+          msstore reconfigure --tenantId "$STORE_TENANT_ID" --sellerId 98040060 --clientId "$STORE_CLIENT_ID" --clientSecret "$STORE_CLIENT_SECRET"
+          msstore apps get 9NNQJDFXWD3T
+          msstore submission status 9NNQJDFXWD3T || true
