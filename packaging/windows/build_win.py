@@ -24,8 +24,13 @@ PY_URL = ("https://github.com/astral-sh/python-build-standalone/releases/downloa
           "cpython-3.12.8%2B20241206-x86_64-pc-windows-msvc-install_only.tar.gz")
 
 
-def main():
-    version = os.environ.get("FS_VERSION") or re.search(r'APP_VERSION = "([^"]+)"', open(os.path.join(ROOT, "app.py")).read()).group(1)
+def app_version():
+    return os.environ.get("FS_VERSION") or re.search(r'APP_VERSION = "([^"]+)"', open(os.path.join(ROOT, "app.py")).read()).group(1)
+
+
+def prepare(version):
+    """build/win: the studio's own Python (python/), the studio (studio/) and icon.ico. The website installer and the
+    Microsoft Store package (build_msix.py) are both made from this folder."""
     shutil.rmtree(BUILD, ignore_errors=True)
     os.makedirs(BUILD)
     # 1. the studio's own Python, plus pywinpty (a real console for "claude auth login" / "codex login")
@@ -54,6 +59,12 @@ def main():
     icon(png)
     from PIL import Image
     Image.open(png).save(os.path.join(BUILD, "icon.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    return png
+
+
+def main():
+    version = app_version()
+    prepare(version)
     # 4. the installer (Inno Setup)
     iscc = shutil.which("iscc") or next((p for p in (r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe", r"C:\Program Files\Inno Setup 6\ISCC.exe")
                                          if os.path.exists(p)), None)

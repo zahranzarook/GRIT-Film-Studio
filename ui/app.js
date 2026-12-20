@@ -431,6 +431,11 @@ function renderUpdate() {
   bar.hidden = !line || (!active && later === u.latest);
   if (bar._html !== line) { bar.innerHTML = line; bar._html = line; }
   const box = $("#updateBox");
+  if (u.store) {  // installed from the Microsoft Store: the Store keeps it up to date
+    const h = `<p class="muted">You have version ${esc(u.current)}. The Microsoft Store keeps GRIT Film Studio up to date for you; your sign-ins, settings and videos stay.</p>`;
+    if (box._html !== h) { box.innerHTML = h; box._html = h; }
+    return;
+  }
   const html = `<p class="muted">You have version ${esc(u.current)}. The studio checks for new versions by itself and installs them here; your sign-ins, settings and videos stay.</p>
     ${updLine(u, false) ? `<div class="row">${updLine(u, false)}</div>` : `<div class="row"><span class="ok">✓ You're up to date.</span>
       <button class="btn ghost" data-upd="check">Check for updates</button></div>${u.error ? `<p class="muted">${esc(u.error)}</p>` : ""}`}`;
