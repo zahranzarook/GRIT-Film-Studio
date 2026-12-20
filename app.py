@@ -1538,6 +1538,8 @@ Write the scene to {work}/index.html (one file, same structure as the demo: it i
 Finish with a 2-3 line summary of the film.
 """ + RULES
 
+POLISH_LIMIT = 15 * 60  # the polishing pass is a bonus: past this, the first draft is used
+
 REVIEW_PROMPT = """Director's pass on {work}/index.html. Open it next to {engine}/styles/{style}/demo/index.html and grade
 it honestly against this list. Then edit {work}/index.html to fix everything that falls short (improve it in place; never
 replace it with a smaller or simpler version):
@@ -2037,10 +2039,10 @@ def next_free_model(job, quick=False):
     return None
 
 
-def ai_turn(job, p, prompt, acc, resume=True, retry=True):
+def ai_turn(job, p, prompt, acc, resume=True, retry=True, rotate=True):
     """One AI turn. With the free models, a model that breaks hands the same work to the next free model."""
     err = one_ai_turn(job, p, prompt, acc, resume, retry)
-    while err and err != "Stopped." and not job.get("cancelled"):
+    while rotate and err and err != "Stopped." and not job.get("cancelled"):
         old = job.get("ocModel") or settings().get("ocModel")
         m = next_free_model(job, quick_fail(err))
         if not m:
@@ -2083,6 +2085,10 @@ def one_ai_turn(job, p, prompt, acc, resume=True, retry=True):
         while proc.poll() is None:
             if time.time() - job.get("beat", 0) > limit:
                 stalled.append(True)
+                kill_tree(proc)
+                return
+            if job.get("turn_deadline") and time.time() > job["turn_deadline"]:
+                broke.append("%s took too long" % aname)
                 kill_tree(proc)
                 return
             if model:
@@ -2397,7 +2403,11 @@ def run_job(job):
                     # every AI tends to stop at a first draft: one more pass against the style and the motion rules
                     job["log"].append(("tool", "Polishing the scenes against the style and the motion rules"))
                     keep = open(os.path.join(work, "index.html"), encoding="utf-8").read()
-                    rev = ai_turn(job, p, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"]), acc)
+                    job["turn_deadline"] = time.time() + POLISH_LIMIT
+                    try:
+                        rev = ai_turn(job, p, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"]), acc, retry=False, rotate=False)
+                    finally:
+                        job.pop("turn_deadline", None)
                     scene_f = os.path.join(work, "index.html")
                     if rev or not os.path.exists(scene_f) or os.path.getsize(scene_f) < len(keep.encode("utf-8")) * 0.6 \
                             or (not scene_opens(job, p, scene_f) and not job.get("cancelled")):
