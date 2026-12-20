@@ -384,3 +384,47 @@ jobs:
           cat dist/latest.json
           { cat packaging/whats-new.txt; echo; echo "Free app from GRIT Technologies (grittech.io), for Mac and Windows. The Mac app is signed and notarized by Apple. On Windows, the easiest install is the Microsoft Store; if you run the installer from here and Windows shows a warning, click More info › Run anyway. Already installed? The app updates itself: click Update now when it tells you."; } > notes.md
           gh release create "$TAG" dist/*.zip dist/*.exe dist/latest.json --target "$GITHUB_SHA" --title "GRIT Film Studio $VER" --notes-file notes.md --latest
+
+  # After a release, the Store package goes to Partner Center and is submitted for certification by itself, so Store
+  # users get the update with no manual upload. Needs three repository secrets from a Microsoft Entra app that has the
+  # Manager role in Partner Center: STORE_TENANT_ID, STORE_CLIENT_ID, STORE_CLIENT_SECRET (see packaging/STORE_SUBMIT.md).
+  # Without them this step only says so and the package stays an artifact for a manual upload, as before.
+  store_submit:
+    needs: [store, release]
+    if: (startsWith(github.ref, 'refs/tags/') || inputs.release) && !inputs.only_windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+      STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+      STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+      STORE_SELLER_ID: '98040060'
+      STORE_APP_ID: 9NNQJDFXWD3T
+    steps:
+      - name: Partner Center keys set?
+        id: keys
+        run: |
+          if [ -n "$STORE_TENANT_ID" ] && [ -n "$STORE_CLIENT_ID" ] && [ -n "$STORE_CLIENT_SECRET" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Store keys not set: download the GRIT-Film-Studio-microsoft-store artifact and upload it in Partner Center."; fi
+
+      - uses: actions/download-artifact@v4
+        if: steps.keys.outputs.ok == 'true'
+        with:
+          name: GRIT-Film-Studio-microsoft-store
+          path: store
+
+      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0  # v1.4: the Microsoft Store Developer CLI
+        if: steps.keys.outputs.ok == 'true'
+
+      - name: Submit to the Microsoft Store (Microsoft still reviews it, usually within 1-3 days)
+        if: steps.keys.outputs.ok == 'true'
+        run: |
+          ls -la store
+          PKG=$(ls store/*.msixupload store/*.msix 2>/dev/null | head -1)
+          [ -n "$PKG" ] || { echo "no Store package found"; exit 1; }
+          msstore settings --enableTelemetry false
+          msstore reconfigure --tenantId "$STORE_TENANT_ID" --sellerId "$STORE_SELLER_ID" --clientId "$STORE_CLIENT_ID" --clientSecret "$STORE_CLIENT_SECRET"
+          msstore publish "$PKG" --appId "$STORE_APP_ID" --replacePackages
+          msstore submission status "$STORE_APP_ID" || true
