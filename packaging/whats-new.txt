@@ -1,4 +1,3 @@
-• Faster, more engaging videos in every style: a hook in the first second and a new shot every 1.5–2.5 seconds. Graphics fill the whole frame, the camera always moves, and every word pops in exactly when it's spoken. Key words and numbers get their own animated visuals. Your brief still decides: ask for "slow and calm" and you get that.
-• Fixed: "The film couldn't be rendered … Easing.easeInOutQuad is not a function".
-• If the online voice can't be reached (no internet or a firewall), the studio voice is installed and used instead of the video failing.
-• On-screen words are timed to each spoken word, for your own audio too.
+• Free models take turns: if an OpenCode free model breaks (a rate limit, an error, it goes silent or doesn't save its work), the next free model takes over the same step automatically, and your video keeps going.
+• Fixed: "OpenCode free models didn't write the scene file". If a model saves the scene in the wrong place, the studio finds it; if it saves nothing, it's asked again before another model takes over.
+• Includes 1.9.2: faster, more engaging videos in every style (new shot every 1.5–2.5 s, full-frame graphics, every word animated as it's spoken).

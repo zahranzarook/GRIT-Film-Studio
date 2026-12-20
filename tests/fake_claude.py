@@ -37,7 +37,11 @@ emit({"type": "system", "subtype": "init", "session_id": "sess-123"})
 if "narration.txt as plain spoken English" in prompt:
     open(os.path.join(work, "narration.txt"), "w").write("Paris, 1925. A man reads a short story in the paper and sees a chance to sell the Eiffel Tower.\n")
     emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": work + "/narration.txt"}}]}})
-elif "Write the scene to" in prompt or "Fix" in prompt or "changes" in prompt or "narration changed" in prompt:
+elif "Write the scene to" in prompt and os.environ.get("FAKE_SCENE_MISS") == "nothing":
+    pass  # like a free model that ends its turn without saving the scene
+elif "Write the scene to" in prompt and os.environ.get("FAKE_SCENE_MISS") == "stray":
+    shutil.copy(os.environ["FAKE_SCENE"], os.path.join(os.getcwd(), "index.html"))  # saved with a relative path
+elif "Write the scene to" in prompt or "Fix" in prompt or "changes" in prompt or "narration changed" in prompt or "Save it now" in prompt:
     shutil.copy(os.environ["FAKE_SCENE"], os.path.join(work, "index.html"))
     emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Write", "input": {"file_path": work + "/index.html"}}]}})
     if "changes" in prompt and "ending" in prompt:

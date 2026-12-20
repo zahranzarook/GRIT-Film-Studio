@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1679,7 +1679,7 @@ def claude_cmd(prompt, p, resume=None):
     return cmd, env
 
 
-def other_cmd(ai, prompt, resume=None):
+def other_cmd(ai, prompt, resume=None, model=None):
     s = settings()
     env = ai_env()
     if ai == "codex":
@@ -1690,7 +1690,7 @@ def other_cmd(ai, prompt, resume=None):
         cmd = codex + ["exec", "resume"] + opts + [resume, prompt] if resume else codex + ["exec"] + opts + [prompt]
         return cmd, env
     oc_config()
-    cmd = tool("opencode") + ["run", "--format", "json", "--dir", ENGINE, "-m", s.get("ocModel") or "opencode/big-pickle"]
+    cmd = tool("opencode") + ["run", "--format", "json", "--dir", ENGINE, "-m", model or s.get("ocModel") or "opencode/big-pickle"]
     if resume:
         cmd += ["--session", resume]
     return cmd + [prompt], env
@@ -1862,13 +1862,121 @@ def stage(job, key, text=None):
 AI_STALL = 15 * 60
 
 
+SAVE_SCENE_PROMPT = """You haven't saved the scene yet: {work}/index.html doesn't exist. Save it now with your file-writing
+tool, as ONE complete HTML file at exactly that path (the same structure as the style's demo, importing from /core/runtime/...).
+If the whole film is too long to write in one go, first write a complete shorter version (fewer shots, shared helper
+functions, loops instead of repeated code) so the file exists and works, then add the remaining shots with edits.
+""" + RULES
+
+
+def find_stray_scene(work, since):
+    """A scene the AI saved in the wrong place during this turn (a relative path, the engine folder, another name)."""
+    found = []
+    for root, dirs, files in os.walk(ENGINE):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "styles", "core", "docs", "skills")]
+        rel = os.path.relpath(root, ENGINE)
+        if rel.count(os.sep) > 2:
+            dirs[:] = []
+        for n in files:
+            if n.endswith(".html"):
+                fp = os.path.join(root, n)
+                try:
+                    if os.path.getmtime(fp) >= since - 1 and os.path.getsize(fp) > 2000:
+                        found.append(fp)
+                except OSError:
+                    pass
+    # prefer files in this video's folder, then index.html anywhere, then the newest
+    found.sort(key=lambda fp: (not fp.startswith(work + os.sep), os.path.basename(fp) != "index.html", -os.path.getmtime(fp)))
+    return found[0] if found else None
+
+
+def scene_file_missing(job, p, work, acc, since, aname, scene_prompt=None):
+    """The AI ended its turn without saving {work}/index.html (common with free models). Rescue it, or ask once more."""
+    target = os.path.join(work, "index.html")
+    stray = find_stray_scene(work, since)
+    if stray:
+        shutil.move(stray, target)
+        job["log"].append(("tool", "The scene was saved in the wrong place; moved it into this video's folder"))
+        return ""
+    job["log"].append(("tool", "%s didn't save the scene, so it was asked again" % aname))
+    t = time.time()
+    err = ai_turn(job, p, SAVE_SCENE_PROMPT.format(work=work, engine=ENGINE), acc, resume=bool(p.get("session")))
+    if err:
+        return err
+    if os.path.exists(target):
+        return ""
+    stray = find_stray_scene(work, t)
+    if stray:
+        shutil.move(stray, target)
+        return ""
+    while scene_prompt:
+        old = job.get("ocModel") or settings().get("ocModel")
+        m = next_free_model(job)
+        if not m:
+            break
+        job["log"].append(("tool", "The free model %s didn't save the scene, so %s makes it" % (model_name(old), model_name(m))))
+        t = time.time()
+        err = ai_turn(job, p, scene_prompt, acc, resume=False)
+        if os.path.exists(target):
+            return ""
+        stray = find_stray_scene(work, t)
+        if stray:
+            shutil.move(stray, target)
+            return ""
+        if err:
+            return err
+    return ("%s didn't write the scene file, even when asked again. Free models sometimes can't write a whole film: "
+            "try again, pick another model in Settings › AI, or use Claude." % aname)
+
+
+OC_ROTATE_MAX = 4  # free models tried for one step before giving up
+
+
+def model_name(m):
+    return (m or "").split("/")[-1]
+
+
+def next_free_model(job):
+    """OpenCode (free): the next free model to hand the work to when one breaks (errors, a rate limit, goes silent or
+    doesn't save its file). OpenCode's own free models first, then free-key models (Gemini, OpenRouter)."""
+    if job.get("ai") != "opencode":
+        return None
+    tried = job.setdefault("oc_tried", [job.get("ocModel") or settings().get("ocModel") or "opencode/big-pickle"])
+    if len(tried) >= OC_ROTATE_MAX:
+        return None
+    try:
+        free = [m["id"] for m in oc_models() if m.get("free")]
+    except Exception:  # noqa: BLE001
+        free = []
+    free.sort(key=lambda m: not m.startswith("opencode/"))
+    for m in free:
+        if m not in tried:
+            tried.append(m)
+            job["ocModel"] = m
+            return m
+    return None
+
+
 def ai_turn(job, p, prompt, acc, resume=True, retry=True):
+    """One AI turn. With the free models, a model that breaks hands the same work to the next free model."""
+    err = one_ai_turn(job, p, prompt, acc, resume, retry)
+    while err and err != "Stopped." and not job.get("cancelled"):
+        old = job.get("ocModel") or settings().get("ocModel")
+        m = next_free_model(job)
+        if not m:
+            break
+        job["log"].append(("tool", "The free model %s had a problem (%s), so %s takes over" % (model_name(old), err[:140], model_name(m))))
+        err = one_ai_turn(job, p, prompt, acc, resume=False, retry=True)
+    return err
+
+
+def one_ai_turn(job, p, prompt, acc, resume=True, retry=True):
     """One AI turn (writes files only). Streams its progress into the feed. Returns an error text, or ''."""
     ai = job["ai"]
     aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
     sess = p.get("session") if resume else None
     try:
-        cmd, env = claude_cmd(prompt, p, sess) if ai == "claude" else other_cmd(ai, prompt, sess)
+        cmd, env = claude_cmd(prompt, p, sess) if ai == "claude" else other_cmd(ai, prompt, sess, job.get("ocModel"))
     except RuntimeError as e:
         return str(e)
     try:
@@ -1912,7 +2020,7 @@ def ai_turn(job, p, prompt, acc, resume=True, retry=True):
     if stalled:
         if retry:
             job["log"].append(("tool", "The AI sent nothing for %d minutes, so it was restarted" % (limit // 60)))
-            return ai_turn(job, p, prompt, acc, resume=resume, retry=False)
+            return one_ai_turn(job, p, prompt, acc, resume=resume, retry=False)
         return "%s stopped responding twice. Try again, or pick another model in Settings." % aname
     if "Not logged in" in err and ai == "codex":
         return "ChatGPT isn't signed in. Open Settings › AI and sign in with ChatGPT."
@@ -2154,8 +2262,15 @@ def run_job(job):
                 stage(job, "narration")
                 err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * 2.7),
                                                               seconds=p["seconds"], work=work, engine=ENGINE), acc, resume=False)
-                if not err and not os.path.exists(narr):
-                    err = "%s didn't write the narration." % aname
+                while not err and not os.path.exists(narr):
+                    old = job.get("ocModel") or settings().get("ocModel")
+                    m = next_free_model(job)
+                    if not m:
+                        err = "%s didn't write the narration." % aname
+                        break
+                    job["log"].append(("tool", "The free model %s didn't save the narration, so %s writes it" % (model_name(old), model_name(m))))
+                    err = ai_turn(job, p, NARRATION_PROMPT.format(topic=p.get("topic", ""), notes=notes, words=int(p["seconds"] * 2.7),
+                                                                  seconds=p["seconds"], work=work, engine=ENGINE), acc, resume=False)
             # 2. the voice (the studio records it, so timing is real), or the creator's own audio
             cap = None
             if not err:
@@ -2164,12 +2279,12 @@ def run_job(job):
             if not err:
                 stage(job, "scenes")
                 dur = float(cap.get("duration") or p["seconds"])
-                err = ai_turn(job, p, SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient,
-                                                          audio=audio_brief(p, cap, dur + 1.0), notes=notes, work=work,
-                                                          pace=pacing(p)),
-                              acc, resume=bool(p.get("session")))
+                t_scene = time.time()
+                sp = SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient,
+                                         audio=audio_brief(p, cap, dur + 1.0), notes=notes, work=work, pace=pacing(p))
+                err = ai_turn(job, p, sp, acc, resume=bool(p.get("session")))
                 if not err and not os.path.exists(os.path.join(work, "index.html")):
-                    err = "%s didn't write the scene file." % aname
+                    err = scene_file_missing(job, p, work, acc, t_scene, aname, sp)
         else:
             before = text_hash(narr)
             stage(job, "change", "Making your changes: " + job["note"][:160])
