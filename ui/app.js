@@ -184,7 +184,7 @@ function renderRun(j) {
   if (waiting) { act.textContent = "It starts when the video before it is finished."; act.className = "runact muted"; }
   else if (j.idle < 180) { act.textContent = `Running. Last activity ${ago(j.idle)}.`; act.className = "runact ok"; }
   else if (j.idle < 600) { act.textContent = `Still running, quiet for ${ago(j.idle).replace(" ago", "")}. The AI can think for a few minutes before it writes.`; act.className = "runact warn"; }
-  else { act.textContent = `No activity for ${ago(j.idle).replace(" ago", "")}. It may be stuck: you can stop it and ask again.`; act.className = "runact bad"; }
+  else { act.textContent = `No activity for ${ago(j.idle).replace(" ago", "")}. If the AI stays silent, the studio restarts it by itself, or you can stop it and ask again.`; act.className = "runact bad"; }
   $("#runbox").classList.toggle("quiet", !waiting && j.idle >= 600);
   if ($("#runNote")) $("#runNote").innerHTML = j.note ? `<span class="muted">Your request:</span> ${esc(j.note)}` : "";
   const icon = { done: "✓", now: "", todo: "", skipped: "–", failed: "!" };

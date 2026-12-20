@@ -1565,7 +1565,7 @@ def audio_brief(p, cap, stage_s):
 def claude_cmd(prompt, p, resume=None):
     s = settings()
     tools = ",".join(["Read", "Edit", "Write", "Glob", "Grep"])  # files only: the studio runs the engine itself
-    cmd = tool("claude") + ["-p", prompt, "--output-format", "stream-json", "--verbose",
+    cmd = tool("claude") + ["-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
            "--permission-mode", "acceptEdits", "--allowedTools", tools]
     env = tool_env()
     if s["connection"] == "apikey":
@@ -1611,15 +1611,37 @@ class Acc(object):
         self.session, self.cost, self.turns, self.error, self.text, self.result = None, 0.0, 0, "", "", None
         self.tok = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
         self.start = time.time()
+        self.writing, self.written, self.said = None, 0, 0.0
 
     def final(self):
         return {"session_id": self.session, "total_cost_usd": round(self.cost, 4), "usage": self.tok, "num_turns": self.turns,
                 "duration_ms": int((time.time() - self.start) * 1000), "is_error": bool(self.error), "result": self.error or self.text}
 
 
+WRITE_NOTE_EVERY = 60  # seconds between "Still writing" lines
+
+
+def writing_progress(ev, acc):
+    """Claude's live output (--include-partial-messages): while it writes a file, which can take many minutes for a
+    long film, a line every minute with how much it has written so far."""
+    e = ev.get("event") or {}
+    if e.get("type") == "content_block_start":
+        b = e.get("content_block") or {}
+        acc.writing = b.get("name") if b.get("type") == "tool_use" else None
+        acc.written, acc.said = 0, time.time()
+    elif e.get("type") == "content_block_delta" and acc.writing in ("Write", "Edit"):
+        acc.written += len((e.get("delta") or {}).get("partial_json") or "")
+        if time.time() - acc.said >= WRITE_NOTE_EVERY:
+            acc.said = time.time()
+            return [("tool", "Still writing the scenes: %d KB so far" % (acc.written // 1024))]
+    return []
+
+
 def parse_event(ai, ev, acc):
     """Feed lines from one JSON event; also fills acc (session, usage, errors)."""
     if ai == "claude":
+        if ev.get("type") == "stream_event":
+            return writing_progress(ev, acc)
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             acc.session = ev.get("session_id")
         if ev.get("type") == "result":
@@ -1735,7 +1757,13 @@ def stage(job, key, text=None):
     job["log"].append(("tool", text or STEP_LABELS[key]))
 
 
-def ai_turn(job, p, prompt, acc, resume=True):
+# An AI that sends nothing at all for this long (not a word, not a byte of a file) is stuck: it is stopped and asked
+# again once. Claude streams as it writes, so a long scene being written is not silence; ChatGPT (Codex) and OpenCode
+# only report a file once it's written, so they get twice as long.
+AI_STALL = 15 * 60
+
+
+def ai_turn(job, p, prompt, acc, resume=True, retry=True):
     """One AI turn (writes files only). Streams its progress into the feed. Returns an error text, or ''."""
     ai = job["ai"]
     aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
@@ -1751,7 +1779,19 @@ def ai_turn(job, p, prompt, acc, resume=True):
         return "Couldn't start %s: %s" % (aname, e)
     job["proc"] = proc
     acc.error = ""
+    job["beat"], stalled = time.time(), []
+    limit = AI_STALL if ai == "claude" else 2 * AI_STALL
+
+    def watch():  # stop the AI if it goes completely quiet
+        while proc.poll() is None:
+            if time.time() - job.get("beat", 0) > limit:
+                stalled.append(True)
+                kill_tree(proc)
+                return
+            time.sleep(5)
+    threading.Thread(target=watch, daemon=True).start()
     for line in proc.stdout:
+        job["beat"] = time.time()  # any output is activity, even a part of a file being written
         line = line.strip()
         if not line:
             continue
@@ -1770,6 +1810,11 @@ def ai_turn(job, p, prompt, acc, resume=True):
                     if l.strip() and not l.startswith("Reading additional input from stdin")).strip()[-600:]
     if job.get("cancelled"):
         return "Stopped."
+    if stalled:
+        if retry:
+            job["log"].append(("tool", "The AI sent nothing for %d minutes, so it was restarted" % (limit // 60)))
+            return ai_turn(job, p, prompt, acc, resume=resume, retry=False)
+        return "%s stopped responding twice. Try again, or pick another model in Settings." % aname
     if "Not logged in" in err and ai == "codex":
         return "ChatGPT isn't signed in. Open Settings › AI and sign in with ChatGPT."
     if acc.error:
@@ -2049,7 +2094,7 @@ def job_status(j):
     now_t = time.time()
     if j.get("_n") != len(j["log"]):  # a new log line is activity
         j["_n"], j["_t"] = len(j["log"]), now_t
-    last = j.get("_t") or j["started"]
+    last = max(j.get("_t") or j["started"], j.get("beat") or 0)  # the AI's live output counts too
     try:  # so is the AI or the render writing files in the video's folder (an AI can think quietly for minutes)
         work = work_dir(j["project"])
         for base, dirs, files in os.walk(work):
