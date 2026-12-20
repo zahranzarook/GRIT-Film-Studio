@@ -51,6 +51,7 @@ def prepare(version):
     open(os.path.join(studio, "app.py"), "w", encoding="utf-8", newline="\n").write(src)
     shutil.copy2(os.path.join(ROOT, "engine_run.mjs"), studio)
     shutil.copy2(os.path.join(ROOT, "audio_in.py"), studio)
+    shutil.copytree(os.path.join(ROOT, "sound"), os.path.join(studio, "sound"), ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(os.path.join(ROOT, "ui"), os.path.join(studio, "ui"))
     # 3. the icon (the same one as the Mac app)
     sys.path.insert(0, os.path.join(ROOT, "packaging"))

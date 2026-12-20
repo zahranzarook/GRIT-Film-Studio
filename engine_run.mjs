@@ -1,5 +1,6 @@
 // GRIT Film Studio: runs the engine's technical steps itself, so the AI only writes the creative files.
-// Run with node from anywhere; ENGINE_ROOT points at the explainer-video engine.
+// Run with node from anywhere; ENGINE_ROOT points at the explainer-video engine. The voice and the mix come from the
+// studio's own sound/voice.py and sound/mix.py (real sound effects, the studio voice), not the engine's scripts.
 //   node engine_run.mjs check <index.html> <aspect>
 //      -> {"passed": bool, "issues": [...]}
 //   node engine_run.mjs film <index.html> <aspect> <out.mp4> <poster.webp> <voice.wav|-> <voice-name> [bgm]
@@ -9,10 +10,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
 const ROOT = process.env.ENGINE_ROOT;
 if (!ROOT) { console.error("ENGINE_ROOT is not set"); process.exit(2); }
+const SOUND = path.join(path.dirname(fileURLToPath(import.meta.url)), "sound");  // the studio's own voice and mixer
 const mod = (p) => import(pathToFileURL(path.join(ROOT, p)).href);
 const { startStaticServer, REPO_ROOT, resolvePythonBin } = await mod("core/render/server.mjs");
 const { launchHeadlessBrowser, resolveTargetUrl } = await mod("core/render/browser.mjs");
@@ -60,14 +62,14 @@ async function film() {
       let voiceWav = voiceIn && voiceIn !== "-" && fs.existsSync(voiceIn) ? voiceIn : null;
       if (!voiceWav && meta.narration) {           // no recorded voice yet: record it with the chosen voice
         voiceWav = path.join(work, "voice.wav");
-        const args = [path.join(REPO_ROOT, "core/audio/tts_align.py"), "--text", meta.narration, "--out-wav", voiceWav];
+        const args = [path.join(SOUND, "voice.py"), "--text", meta.narration, "--out-wav", voiceWav];
         if (voiceName) args.push("--voice", voiceName);
         execFileSync(resolvePythonBin(), args, { stdio: "pipe" });
       }
       const mixWav = path.join(work, "mix.wav");
       const eventsPath = path.join(work, "events.json");
       fs.writeFileSync(eventsPath, JSON.stringify(meta.events || []));
-      const mixArgs = [path.join(REPO_ROOT, "core/audio/mix_master.py"), "--duration", String(meta.duration),
+      const mixArgs = [path.join(SOUND, "mix.py"), "--duration", String(meta.duration),
         "--bgm", bgmOverride || meta.bgm || "editorial_pulse", "--events-json", eventsPath, "--out", mixWav];
       if (voiceWav && fs.existsSync(voiceWav)) mixArgs.push("--voice", voiceWav);
       execFileSync(resolvePythonBin(), mixArgs, { stdio: "pipe" });
