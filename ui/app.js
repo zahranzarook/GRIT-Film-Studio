@@ -78,11 +78,19 @@ function newVideo(styleId) {
         <label>Format <div class="seg" id="aspect"><button data-a="9:16">Vertical 9:16</button><button data-a="16:9">Horizontal 16:9</button></div></label>
         <label id="voiceRow">Voice <select id="nVoice">${S.voices.map(([v, n]) => `<option value="${v}" ${v === s.voice ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>
         <label id="lengthRow">Length (seconds) <input id="nSeconds" type="number" min="15" max="600" step="5" value="${s.seconds}"></label>
-        <p class="muted" style="font-size:13px">The AI designs the scenes; the studio records the voice, checks every frame and renders the film. Usually 10–30 minutes. You can keep using the app.</p>
+        <label>Mode <div class="seg" id="quality"><button class="on" data-q="quick">Social · quick</button><button data-q="director">Director · best</button></div></label>
+        <p class="muted" style="font-size:13px" id="qualityNote"></p>
         <div class="row"><button class="btn" id="make">Make video</button></div>
       </div>
     </div>`);
-  let mode = "script", aspect = s.aspect, audio = null;
+  let mode = "script", aspect = s.aspect, audio = null, quality = "quick";
+  const QNOTE = {
+    quick: "Made for Reels, Shorts and TikTok: fast cuts, ready in about 15–20 minutes. The studio checks every frame and the AI fixes everything in one pass. You can keep using the app.",
+    director: "The AI takes its time: it reads the full director's playbook, thinks harder and watches and refines the film twice. Best for 2–3 minute films. ⚠ Can take up to an hour. You can keep using the app.",
+  };
+  const setQuality = q => { quality = q; $$("#quality button").forEach(b => b.classList.toggle("on", b.dataset.q === q)); $("#qualityNote").textContent = QNOTE[q]; };
+  setQuality("quick");
+  $$("#quality button").forEach(b => b.onclick = () => setQuality(b.dataset.q));
   const setAspect = a => { aspect = a; $$("#aspect button").forEach(b => b.classList.toggle("on", b.dataset.a === a)); };
   setAspect(aspect);
   $$("#aspect button").forEach(b => b.onclick = () => setAspect(b.dataset.a));
@@ -109,7 +117,7 @@ function newVideo(styleId) {
     if (mode === "audio" && !audio) return toast("Choose your audio file first.");
     const body = { title: $("#nTitle").value, style: S.picked, aspect, voice: $("#nVoice").value, seconds: +$("#nSeconds").value,
       notes: $("#nNotes").value, script: mode !== "topic" ? $("#nScript").value : "", topic: mode === "topic" ? $("#nTopic").value : "",
-      audio: mode === "audio" ? { file: audio.file, name: audio.name } : null };
+      audio: mode === "audio" ? { file: audio.file, name: audio.name } : null, quality };
     try { const r = await api("/api/make", body); closeSheet(); tab("library"); openProject(r.project); }
     catch (e) { if (S.styles.find(x => x.id === S.picked && x.locked)) unlockSheet(S.styles.find(x => x.id === S.picked)); else toast(e.message); }
   };

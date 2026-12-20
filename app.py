@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.6"
+APP_VERSION = "1.9.7"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1516,9 +1516,7 @@ Don't invent facts, numbers or quotes; if unsure, keep claims general.
 """ + RULES
 
 SCENE_PROMPT = """You are building a finished explainer video scene with the explainer-video engine at {engine}.
-Read {engine}/skills/explainer-video/SKILL.md, Step 3 only (how to author the scene). Skip everything else in it and
-its references: the style is chosen, the rules below replace the playbook, and GRIT Film Studio does the voice, mixing,
-QA and render itself. Work fast: read only what you need, then write the whole scene in one go.
+{reading}
 
 THE JOB
 - Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html for its
@@ -1718,13 +1716,43 @@ def claude_cmd(prompt, p, resume=None):
     return cmd, env
 
 
-def other_cmd(ai, prompt, resume=None, model=None):
+READING_QUICK = """Read {engine}/skills/explainer-video/SKILL.md, Step 3 only (how to author the scene). Skip everything else in it and
+its references: the style is chosen, the rules below replace the playbook, and GRIT Film Studio does the voice, mixing,
+QA and render itself. Work fast: read only what you need, then write the whole scene in one go."""
+READING_DIRECTOR = """Read {engine}/skills/explainer-video/SKILL.md (Step 3 is how to author the scene), then
+{engine}/skills/explainer-video/references/director-playbook.md and retention-hooks.md. Skip the style catalog (the
+style is chosen) and the voice, mixing, QA and render steps (GRIT Film Studio does those itself).
+
+THIS IS DIRECTOR MODE: the creator chose the best film over speed. Take the time to make every shot excellent:
+- STORY ARC: a hook in the first second, rising stakes, a clear turn, a payoff and a strong final frame. Each beat of
+  the narration is a scene with its own set, light and camera.
+- CHARACTERS: build people as articulated rigs (head, torso, upper and lower arms, legs with knees), keep each one
+  recognisable all film long (same colours and build), and animate them with real cycles: walking, running, reaching,
+  jumping, turning their heads, reacting. Secondary motion too (a coat swings, a bag bounces).
+- SETS AND LIGHT: every location is its own built set with depth (foreground, midground, background). Light tells the
+  mood: warm day, cold night, red alarm, a spotlight on the key object. Add texture and small details (signs, props,
+  dust, sparks, reflections).
+- CAMERA: vary lenses and sizes (wide establishing, medium, close-up, extreme detail), and move with intent (dolly in,
+  orbit, crane up, tracking alongside a moving subject). Use match cuts and whip-pans to link shots.
+- SOUND CUES: list sound effects in the stage's events like the demo does ({t, sfx}) on every cut, impact, reveal and
+  number: whoosh, pop, stamp, chime, riser, sub_drop, click, data_tick, marker, shutter.
+- TYPE: kinetic captions on every word, plus a big title card or number slam at each key beat.
+- CHECK YOURSELF: before you finish, go through your shot list against the narration once more and build anything
+  still missing."""
+
+
+def director_mode(p):
+    """Director mode: the best film, taking up to about an hour. Quick mode (the default): a strong film in 15-20 minutes."""
+    return (p or {}).get("quality") == "director"
+
+
+def other_cmd(ai, prompt, resume=None, model=None, effort=None):
     s = settings()
     env = ai_env()
     if ai == "codex":
         codex = tool("codex")
         opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c",
-                'model_reasoning_effort="%s"' % (s.get("codexEffort") or "medium")]
+                'model_reasoning_effort="%s"' % (effort or s.get("codexEffort") or "medium")]
         if s.get("codexModel"):
             opts += ["-m", s["codexModel"]]
         cmd = codex + ["exec", "resume"] + opts + [resume, prompt] if resume else codex + ["exec"] + opts + [prompt]
@@ -2065,7 +2093,7 @@ def one_ai_turn(job, p, prompt, acc, resume=True, retry=True):
     aname = next((a["name"] for a in AIS if a["id"] == ai), ai)
     sess = p.get("session") if resume else None
     try:
-        cmd, env = claude_cmd(prompt, p, sess) if ai == "claude" else other_cmd(ai, prompt, sess, job.get("ocModel"))
+        cmd, env = claude_cmd(prompt, p, sess) if ai == "claude" else other_cmd(ai, prompt, sess, job.get("ocModel"), "high" if director_mode(p) else None)
     except RuntimeError as e:
         return str(e)
     try:
@@ -2377,7 +2405,7 @@ DIRECTOR_LIMIT = 10 * 60  # the one pass after the first draft; past this, the d
 FIX_LIMIT = 6 * 60  # a quick text fix after it
 
 
-def director_pass(job, p, work, acc):
+def director_pass(job, p, work, acc, second=False):
     """After the first draft, the studio checks the film itself (every frame's text, 3D or flat, how often the picture
     changes, a contact sheet of the whole film) and hands ALL of it to the AI in one director's pass. One pass, not
     several in a row, keeps a video at 15-20 minutes."""
@@ -2416,8 +2444,8 @@ def director_pass(job, p, work, acc):
     if job.get("cancelled"):
         return
     improve_scene(job, p, work, acc, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"], sheet=look, findings=found),
-                  "Director's pass: fixing everything the studio found" if findings else "Director's pass: polishing the film",
-                  "The director's pass", limit=DIRECTOR_LIMIT)
+                  ("Second director's pass: " if second else "Director's pass: ") + ("fixing everything the studio found" if findings else "polishing the film"),
+                  "The director's pass", limit=DIRECTOR_LIMIT * (2 if director_mode(p) else 1))
 
 
 def scene_opens(job, p, html):
@@ -2433,7 +2461,7 @@ def check_and_render(job, p, work, acc):
     runner = os.path.join(APP_DIR, "engine_run.mjs")
     node = which("node") or "node"
     last_good = None  # the scene as it was when it last loaded and went through the frames
-    rounds = 2  # the director's pass already fixed what the check found: one quick fix round at most
+    rounds = 4 if director_mode(p) else 2  # the director's pass already fixed what the check found
     for rnd in range(rounds):
         stage(job, "check", "Checking every frame for problems")
         ok, data, err = run_tool(job, [node, runner, "check", html, p["aspect"]], timeout=900)
@@ -2457,7 +2485,7 @@ def check_and_render(job, p, work, acc):
             break
         job["log"].append(("tool", "Found %d problem%s; asking the AI to fix %s" % (len(issues), "" if len(issues) == 1 else "s", "it" if len(issues) == 1 else "them")))
         job.setdefault("marks", []).append(("fix", time.time()))  # timed apart from the check itself
-        job["turn_deadline"] = time.time() + FIX_LIMIT
+        job["turn_deadline"] = time.time() + FIX_LIMIT * (2 if director_mode(p) else 1)
         try:
             e = ai_turn(job, p, FIX_PROMPT.format(work=work, engine=ENGINE, aspect=p["aspect"],
                                                   issues="\n".join("- " + str(i)[:300] for i in issues[:20])), acc)
@@ -2560,12 +2588,15 @@ def run_job(job):
                 dur = float(cap.get("duration") or p["seconds"])
                 t_scene = time.time()
                 sp = SCENE_PROMPT.format(engine=ENGINE, style=p["style"], aspect=p["aspect"], orient=orient,
+                                         reading=(READING_DIRECTOR if director_mode(p) else READING_QUICK).format(engine=ENGINE),
                                          audio=audio_brief(p, cap, dur + 1.0), notes=notes, work=work, pace=pacing(p))
                 err = ai_turn(job, p, sp, acc, resume=bool(p.get("session")))
                 if not err and not os.path.exists(os.path.join(work, "index.html")):
                     err = scene_file_missing(job, p, work, acc, t_scene, aname, sp)
                 if not err and not job.get("cancelled"):
                     director_pass(job, p, work, acc)
+                if not err and director_mode(p) and not job.get("cancelled"):
+                    director_pass(job, p, work, acc, second=True)  # director mode: look again and refine once more
         else:
             before = text_hash(narr)
             stage(job, "change", "Making your changes: " + job["note"][:160])
@@ -3043,7 +3074,8 @@ class H(BaseHTTPRequestHandler):
                  "aspect": b.get("aspect") if b.get("aspect") in ("9:16", "16:9") else s["aspect"],
                  "voice": b.get("voice") if b.get("voice") in dict(VOICES) else s["voice"],
                  "seconds": max(15, min(600, int(b.get("seconds") or s["seconds"]))), "script": script[:20000], "topic": topic[:2000],
-                 "pace": "brief", "notes": (b.get("notes") or "")[:4000], "created": now(), "updated": now(), "status": "queued", "versions": [],
+                 "pace": "brief", "quality": "director" if b.get("quality") == "director" else "quick",
+                 "notes": (b.get("notes") or "")[:4000], "created": now(), "updated": now(), "status": "queued", "versions": [],
                  "ai": s.get("ai")}
             if audio:
                 p["audio"] = {"file": "own-audio" + os.path.splitext(up)[1], "name": (audio.get("name") or "")[:120]}
