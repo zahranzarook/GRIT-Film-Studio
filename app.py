@@ -1661,7 +1661,8 @@ def times(xs, limit):
 
 
 WORD_TIMES = ("- Per-word times are in %s under \"words\" (text, start, end). They count from the start of the audio, which "
-              "plays from 0.25 s into the film, so add 0.25 s. Read that file and copy the times you need into the scene as a "
+              "plays from 0.25 s into the film, so add 0.25 s once (a word at 0.04 in the file is at 0.29 in the film; the times "
+              "in the table above already include it). Read that file and copy the times you need into the scene as a "
               "constant (don't load files while the film plays). Time every on-screen word to them.")
 
 
