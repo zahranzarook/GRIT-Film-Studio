@@ -2126,7 +2126,7 @@ def one_ai_turn(job, p, prompt, acc, resume=True, retry=True):
     if "Not logged in" in err and ai == "codex":
         return "ChatGPT isn't signed in. Open Settings › AI and sign in with ChatGPT."
     if acc.error:
-        return acc.error
+        return oc_friendly(model, acc.error) if model else acc.error  # the free gateway's errors in plain words
     if proc.returncode not in (0, None) and not acc.turns and not acc.text:
         return err or "%s stopped without an answer." % aname
     return ""
@@ -2271,6 +2271,13 @@ def text_hash(path):
         return ""
 
 
+def scene_opens(job, p, html):
+    """Does the scene still load and become ready? (A quick look with the frame check after the polishing pass.)"""
+    node = which("node") or "node"
+    ok, data, err = run_tool(job, [node, os.path.join(APP_DIR, "engine_run.mjs"), "check", html, p["aspect"]], timeout=900)
+    return bool(data.get("passed") or data.get("issues")) and not data.get("error")  # it went through the frames
+
+
 def check_and_render(job, p, work, acc):
     """Frame check (up to 3 fix rounds), then render (one fix round on a render error). Returns an error text, or ''."""
     html = os.path.join(work, "index.html")
@@ -2392,7 +2399,8 @@ def run_job(job):
                     keep = open(os.path.join(work, "index.html"), encoding="utf-8").read()
                     rev = ai_turn(job, p, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"]), acc)
                     scene_f = os.path.join(work, "index.html")
-                    if rev or not os.path.exists(scene_f) or os.path.getsize(scene_f) < len(keep.encode("utf-8")) * 0.6:
+                    if rev or not os.path.exists(scene_f) or os.path.getsize(scene_f) < len(keep.encode("utf-8")) * 0.6 \
+                            or (not scene_opens(job, p, scene_f) and not job.get("cancelled")):
                         # the pass broke or gutted the scene: keep the first draft, the film still gets made
                         with open(scene_f, "w", encoding="utf-8") as fh:
                             fh.write(keep)
