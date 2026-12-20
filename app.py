@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.9.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -615,6 +615,65 @@ def install_engine():
         untar(arc, ENGINE)
         os.remove(arc)
     npm_install(None, cwd=ENGINE)
+    patch_engine()
+
+
+# The engine's Easing has only some of the standard curves, and an AI often writes another common one
+# (Easing.easeInOutQuad), which stops the whole film from rendering. Add the full standard set, and let any other
+# easing name fall back to a smooth curve instead of breaking the scene.
+EASING_MARK = "// GRIT Film Studio: full easing set"
+EASING_PATCH = EASING_MARK + r"""
+{
+  const c = (t) => Math.min(1, Math.max(0, t));
+  const outB = (x) => { const n = 7.5625, d = 2.75; if (x < 1 / d) return n * x * x; if (x < 2 / d) return n * (x -= 1.5 / d) * x + 0.75;
+    if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + 0.9375; return n * (x -= 2.625 / d) * x + 0.984375; };
+  const base = {
+    easeInSine: (t) => 1 - Math.cos((c(t) * Math.PI) / 2), easeOutSine: (t) => Math.sin((c(t) * Math.PI) / 2),
+    easeInOutSine: (t) => -(Math.cos(Math.PI * c(t)) - 1) / 2,
+    easeInQuad: (t) => c(t) ** 2, easeInOutQuad: (t) => { const x = c(t); return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2; },
+    easeInQuart: (t) => c(t) ** 4, easeInQuint: (t) => c(t) ** 5,
+    easeInOutExpo: (t) => { const x = c(t); return x <= 0 ? 0 : x >= 1 ? 1 : x < 0.5 ? 2 ** (20 * x - 10) / 2 : (2 - 2 ** (-20 * x + 10)) / 2; },
+    easeInCirc: (t) => 1 - Math.sqrt(1 - c(t) ** 2), easeOutCirc: (t) => Math.sqrt(1 - (c(t) - 1) ** 2),
+    easeInOutCirc: (t) => { const x = c(t); return x < 0.5 ? (1 - Math.sqrt(1 - (2 * x) ** 2)) / 2 : (Math.sqrt(1 - (-2 * x + 2) ** 2) + 1) / 2; },
+    easeInBack: (t, s = 1.70158) => { const x = c(t); return (s + 1) * x ** 3 - s * x * x; },
+    easeInOutBack: (t, s = 1.70158) => { const x = c(t), k = s * 1.525; return x < 0.5 ? ((2 * x) ** 2 * ((k + 1) * 2 * x - k)) / 2
+      : ((2 * x - 2) ** 2 * ((k + 1) * (x * 2 - 2) + k) + 2) / 2; },
+    easeOutElastic: (t) => { const x = c(t); return x === 0 ? 0 : x === 1 ? 1 : 2 ** (-10 * x) * Math.sin((x * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1; },
+    easeOutBounce: (t) => outB(c(t)), easeInBounce: (t) => 1 - outB(1 - c(t)),
+  };
+  for (const [k, f] of Object.entries(base)) if (!(k in EasingBase)) EasingBase[k] = f;
+  if (!EasingBase.easeInOut) EasingBase.easeInOut = EasingBase.easeInOutCubic;
+  if (!EasingBase.easeOut) EasingBase.easeOut = EasingBase.easeOutCubic;
+  if (!EasingBase.easeIn) EasingBase.easeIn = EasingBase.easeInCubic;
+}
+export const Easing = new Proxy(EasingBase, {
+  get(o, k) {
+    if (k in o || typeof k !== "string") return o[k];
+    console.warn("Easing." + k + " doesn't exist; using a smooth curve instead");
+    return /out/i.test(k) && !/inout/i.test(k) ? o.easeOutCubic : /^easein(?!out)/i.test(k) ? o.easeInCubic : o.easeInOutCubic;
+  },
+});
+"""
+
+
+def patch_engine():
+    """Applied after installing the engine and before every job, so studios installed earlier get it too."""
+    path = os.path.join(ENGINE, "core", "runtime", "motion.js")
+    try:
+        src = open(path, encoding="utf-8").read()
+    except OSError:
+        return
+    if EASING_MARK in src or "export const Easing = {" not in src:
+        return
+    src = src.replace("export const Easing = {", "const EasingBase = {", 1)
+    # add the patch straight after the Easing object closes
+    i = src.index("const EasingBase = {")
+    end = src.index("\n};", i) + 3
+    src = src[:end] + "\n" + EASING_PATCH + src[end:]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(src)
+    os.replace(tmp, path)
 
 
 def install_chrome():
@@ -1441,6 +1500,8 @@ RULES = """RULES
 - Work only in this folder: {work} (inside the engine at {engine}, so /core/runtime/... imports work).
 - You cannot run commands and don't need to: GRIT Film Studio records the voice, checks every frame and renders the film.
 - Only create or edit the files asked for. Don't touch anything outside {work}.
+- Easing from /core/runtime/motion.js has: linear, easeIn/easeOut/easeInOut + Sine, Quad, Cubic, Quart, Quint, Expo,
+  Circ or Back (e.g. Easing.easeOutCubic, Easing.easeInOutQuad). Use only these names, or write your own function.
 """
 
 NARRATION_PROMPT = """You are writing the narration for a short explainer video.
@@ -1511,16 +1572,35 @@ Only edit index.html.
 # Films made before 1.8 keep the calm pace they were made with when the creator asks for changes.
 PACING = """- PACING AND MOTION: the creator's brief decides, not the engine or the style.
   - If the brief says how it should be cut or move (for example "a cut every second", "slow and calm", "hold on the logo
-    for 5 seconds", "fast zoom-ins", "no text"), do exactly that. It overrides every pacing, beat, act-count or timing
-    rule in SKILL.md, STYLE.md and the demo.
-  - The style sets the look: palette, materials, typography, camera language, caption treatment. Its timings and number
-    of acts are examples, not rules.
-  - If the brief says nothing about pace, make it feel like today's Reels: a hook in the first 1.5 seconds (open
-    mid-action, no slow fade-in or title card), a cut or new shot every 2-3 seconds landing on the spoken words (or on
-    the beat), snappy motion (elements enter in 0.2-0.4 s with Easing.easeOutExpo / easeOutQuint or spring(), no fades
-    longer than 0.5 s, fast drawCutTransition windows of about 0.1 s or hard cuts), computeBeatCamera punch-ins on the cut
-    times, something moving in every frame, short word-synced captions, and a quick punchy ending.
-  - Whatever the pace, hold each headline long enough to read."""
+    for 5 seconds", "fast zoom-ins", "no text"), do exactly that. It overrides every rule below and every pacing, beat,
+    act-count or timing rule in SKILL.md, STYLE.md and the demo.
+  - The style sets the LOOK only: palette, materials, typography, textures, how things are drawn. Its timings, number of
+    acts and calm demo pacing are examples, not rules. Do the motion below in the style's own visual language (paper
+    pieces slide and flip, 3D objects orbit and fly in, a minimal style uses huge bold type and hard shapes).
+  - Unless the brief says otherwise, follow these MOTION RULES. They make every style feel like today's best Reels:
+    1. HOOK: the first 1.5 seconds open mid-action on the most striking visual of the film. No title card, no slow fade-in.
+    2. CUTS: a new shot every 1.5-2.5 seconds, each landing on a spoken word (or on a beat). Every cut changes the picture,
+       not only the text: vary wide, close-up, detail, full-screen graphic, split screen. Use hard cuts, whip-pans,
+       zoom-throughs and mask wipes (drawCutTransition with a window of about 0.1 s), never slow cross-fades.
+    3. FULL FRAME: every shot fills the whole frame, edge to edge. The main subject covers at least half of it. Build
+       depth with layers (background texture or scene, midground subject, foreground particles, light or shapes), so no
+       part of the frame is ever an empty flat background with one small thing in it.
+    4. NEVER STILL: the camera always moves (push-in, drift, parallax; computeBeatCamera with punch-ins on the cuts) and
+       something animates in every frame. Nothing sits still for more than half a second.
+    5. EVERY WORD MOVES: on-screen words appear exactly when they are spoken, using the per-word times (see below), 1 to
+       4 words at a time, big. Each word enters with motion (pop with spring(), slide, scale, type-on, mask reveal) in
+       0.15-0.3 s. Key words (numbers, names, results, verbs) get extra: accent colour, larger size, a shake or bounce,
+       an underline or highlight that draws on.
+    6. SHOW, DON'T DECORATE: every key noun or number gets its own visual that animates in on the word: an icon, an
+       object, a counter rolling up, a chart that builds, a map, an arrow or diagram. Explain with moving pictures, not
+       with one device screen and a few labels. (A tech topic: cut between the device, full-screen close-ups of its
+       interface, abstract data graphics, diagrams and big kinetic type, never one laptop shot for long.)
+    7. PATTERN BREAKS: every 5-7 seconds a bigger moment: a zoom punch, flash, colour flip, scale jump, split screen or
+       a shot that breaks the layout.
+    8. SPEED: elements enter in 0.2-0.4 s with Easing.easeOutExpo, easeOutQuint, easeOutBack or spring(); no fade longer
+       than 0.5 s.
+    9. ENDING: finish on a strong, clean final frame (the payoff or key line), held about 1 second.
+  - Whatever the pace, every headline stays on screen long enough to read, and words never overlap or leave the frame."""
 LEGACY_PACING = "- Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds."
 
 
@@ -1541,6 +1621,11 @@ def times(xs, limit):
     return ", ".join("%.2f" % (float(x) + AUDIO_START) for x in xs) or "none found"
 
 
+WORD_TIMES = ("- Per-word times are in %s under \"words\" (text, start, end). They count from the start of the audio, which "
+              "plays from 0.25 s into the film, so add 0.25 s. Read that file and copy the times you need into the scene as a "
+              "constant (don't load files while the film plays). Time every on-screen word to them.")
+
+
 def audio_brief(p, cap, stage_s):
     """The part of the scene prompt that says what the film is timed to."""
     dur = float(cap.get("duration") or p["seconds"])
@@ -1548,7 +1633,7 @@ def audio_brief(p, cap, stage_s):
     if not p.get("audio"):
         return ("- The voice is already recorded: it is %.1f seconds long. Set the stage duration to %.1f seconds.\n"
                 "- Time the scenes and on-screen words to the voice. These are the spoken lines with their start and end "
-                "times in the film (seconds):\n%s") % (dur, stage_s, cue_lines(cap))
+                "times in the film (seconds):\n%s\n%s") % (dur, stage_s, cue_lines(cap), WORD_TIMES % os.path.join(work_dir(p["id"]), "out", "captions.json"))
     beats = cap.get("beats") or []
     rows = ["- The soundtrack is the creator's OWN AUDIO (%s), already final: %.1f seconds. Set the stage duration to %.1f seconds."
             % (p["audio"].get("name") or "their file", dur, stage_s),
@@ -1556,6 +1641,7 @@ def audio_brief(p, cap, stage_s):
             "(EXPLAINER_META.events empty) unless the brief asks for them."]
     if cap.get("speech"):
         rows.append("- The words in it, with start and end times in the film (seconds). Time the scenes and on-screen words to them:\n" + cue_lines(cap))
+        rows.append(WORD_TIMES % os.path.join(work_dir(p["id"]), "out", "captions.json"))
     else:
         text = (p.get("script") or p.get("topic") or "").strip()
         rows.append("- The audio is music with no spoken words. The film's on-screen words and story come from the creator: "
@@ -1899,10 +1985,17 @@ def record_voice(job, p, work):
         why = install_kokoro(job)
         if why:
             job["log"].append(("tool", "The studio voice couldn't be installed (%s), so an online voice is used" % why))
-    ok, data, err = run_tool(job, [py_wrapper(), os.path.join(APP_DIR, "sound", "voice.py"), "--script-file",
-                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", voice_rate(p), "--models", KOKORO_DIR,
-                                   "--out-wav", os.path.join(work, "out", "voice.wav"),
-                                   "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")])
+    cmd = [py_wrapper(), os.path.join(APP_DIR, "sound", "voice.py"), "--script-file",
+           os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", voice_rate(p), "--models", KOKORO_DIR,
+           "--out-wav", os.path.join(work, "out", "voice.wav"),
+           "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")]
+    ok, data, err = run_tool(job, cmd)
+    if not ok and not p["voice"].startswith("kokoro:") and not kokoro_ready():
+        # the online voice couldn't be reached (no internet, a firewall): the studio voice is the backup, so install it and try again
+        why = install_kokoro(job)
+        if not why:
+            job["log"].append(("tool", "The online voice couldn't be reached, so the studio voice is used"))
+            ok, data, err = run_tool(job, cmd)
     if not ok:
         return None, "Couldn't record the voice: " + err
     chosen = "kokoro" if p["voice"].startswith("kokoro:") else "edge-tts"
@@ -2005,6 +2098,7 @@ def check_and_render(job, p, work, acc):
 
 
 def run_job(job):
+    patch_engine()
     p = get_project(job["project"])
     work = work_dir(p["id"])
     os.makedirs(os.path.join(work, "out"), exist_ok=True)
