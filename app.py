@@ -2289,6 +2289,7 @@ def check_and_render(job, p, work, acc):
     html = os.path.join(work, "index.html")
     runner = os.path.join(APP_DIR, "engine_run.mjs")
     node = which("node") or "node"
+    last_good = None  # the scene as it was when it last loaded and went through the frames
     for rnd in range(4):
         stage(job, "check", "Checking every frame for problems")
         ok, data, err = run_tool(job, [node, runner, "check", html, p["aspect"]], timeout=900)
@@ -2297,6 +2298,15 @@ def check_and_render(job, p, work, acc):
         if data.get("passed"):
             job["log"].append(("tool", "Every frame passed the check"))
             break
+        opened = bool(data.get("issues")) and not data.get("error")
+        if not opened and last_good is not None:
+            # the AI's fix broke a scene that worked: put the working one back and render that
+            with open(html, "w", encoding="utf-8") as fh:
+                fh.write(last_good)
+            job["log"].append(("tool", "The fix broke the scene, so the version before it is used"))
+            break
+        if opened:
+            last_good = open(html, encoding="utf-8").read()
         issues = data.get("issues") or ([err] if err else ["The check couldn't open the scene."])
         if rnd == 3:
             job["log"].append(("tool", "Some frames still have small problems; rendering anyway"))
