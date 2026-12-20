@@ -1,6 +1,7 @@
-# Automatic Microsoft Store submissions
+# Microsoft Store submissions from GitHub
 
-After every release, the build sends the new Store package to Partner Center and submits it for certification by
+Every release builds the Store package. It goes to Microsoft only when you ask: tick **Also send the Store package
+to Microsoft** when you run the build. The build then sends it to Partner Center and submits it for certification by
 itself (job `store_submit` in `.github/workflows/build.yml`, using Microsoft's own Store Developer CLI). Microsoft
 still reviews each update, usually within a few hours to 3 days; when it passes, Store users get the update
 automatically. Nobody has to open Partner Center for updates.
@@ -42,11 +43,17 @@ Never paste these into a chat or an email; they only go into GitHub secrets.
 
 ### 4. Check the keys (optional, changes nothing)
 GitHub › **Actions** › **Build Mac and Windows apps** › **Run workflow**, tick only **Only check the Partner Center
-keys**, then **Run**. A green run means the next release will reach the Store by itself.
+keys**, then **Run**. A green run means the Store submissions will work when you ask for one.
+
+## Sending an update to the Store
+- **With a new release:** Run workflow, tick **Publish a GitHub release** and **Also send the Store package to
+  Microsoft**.
+- **A version you've already released and tested:** Run workflow on that version's commit, tick **Build and test
+  only the Microsoft Store package** and **Also send the Store package to Microsoft**.
 
 ## What happens on a release
 - **Mac and website Windows users:** they get the update inside the app right away.
-- **Store users:** the `store_submit` job uploads the tested Store package, replaces the old package in a new
+- **Store users:** nothing, unless you ticked the Store box. Then the `store_submit` job uploads the tested Store package, replaces the old package in a new
   submission, and submits it. You can follow it in Partner Center › GRIT Film Studio.
 - **If an update is still in certification**, the new package joins that submission.
 
