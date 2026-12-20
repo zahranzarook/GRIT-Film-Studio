@@ -73,14 +73,51 @@ async function film() {
         "--bgm", bgmOverride || meta.bgm || "editorial_pulse", "--events-json", eventsPath, "--out", mixWav];
       if (voiceWav && fs.existsSync(voiceWav)) mixArgs.push("--voice", voiceWav);
       execFileSync(resolvePythonBin(), mixArgs, { stdio: "pipe" });
-      await renderExplainer({ target, aspect, fps: 30, duration: meta.duration, outMp4, outPoster, audioPath: mixWav, browserInstance: browser });
-      return { ok: true, duration: meta.duration };
+      const t0 = Date.now();
+      let parts = 1;
+      try {
+        parts = await renderInParts({ browser, outMp4, outPoster, mixWav, duration: meta.duration, work });
+      } catch (e) {  // a scene that can't be rendered in parts is rendered in one go, as before
+        console.error("parallel render failed, rendering in one go: " + (e && e.message));
+        await renderExplainer({ target, aspect, fps: FPS, duration: meta.duration, outMp4, outPoster, audioPath: mixWav, browserInstance: browser });
+        parts = 1;
+      }
+      return { ok: true, duration: meta.duration, parts, renderSeconds: Math.round((Date.now() - t0) / 1000) };
     } finally {
       fs.rmSync(work, { recursive: true, force: true });
     }
   } finally {
     await browser.close();
   }
+}
+
+// The film is rendered in a few slices at once (each in its own browser tab, every frame a function of t, so a slice
+// can start anywhere), then the slices are joined without re-encoding and the soundtrack is added. This makes the
+// render several times faster on a multi-core computer. GRIT_RENDER_PARTS=1 renders in one go.
+const FPS = 30;
+async function renderInParts({ browser, outMp4, outPoster, mixWav, duration, work }) {
+  const total = Math.max(1, Math.round(duration * FPS));
+  const cores = os.cpus().length || 2;
+  const want = Number(process.env.GRIT_RENDER_PARTS) || Math.max(1, Math.min(4, Math.floor(cores / 2)));
+  const parts = Math.max(1, Math.min(want, Math.floor(total / (FPS * 4))));  // slices of at least 4 seconds
+  if (parts === 1) {
+    await renderExplainer({ target, aspect, fps: FPS, duration, outMp4, outPoster, audioPath: mixWav, browserInstance: browser });
+    return 1;
+  }
+  const bounds = Array.from({ length: parts + 1 }, (_, i) => Math.round((total * i) / parts));
+  const files = bounds.slice(0, -1).map((_, i) => path.join(work, `part${i}.mp4`));
+  const done = await Promise.allSettled(files.map((f, i) => renderExplainer({
+    target, aspect, fps: FPS, startTime: bounds[i] / FPS, duration: (bounds[i + 1] - bounds[i]) / FPS,
+    outMp4: f, outPoster: i === 0 ? outPoster : null, browserInstance: browser,
+  })));
+  const bad = done.find((r) => r.status === "rejected");
+  if (bad) throw bad.reason;
+  const list = path.join(work, "parts.txt");
+  fs.writeFileSync(list, files.map((f) => `file '${f.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"));
+  execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-i", mixWav,
+    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+    path.resolve(outMp4)], { stdio: "pipe" });
+  return parts;
 }
 
 try {

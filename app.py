@@ -1455,7 +1455,9 @@ Don't invent facts, numbers or quotes; if unsure, keep claims general.
 """ + RULES
 
 SCENE_PROMPT = """You are building a finished explainer video scene with the explainer-video engine at {engine}.
-Read {engine}/skills/explainer-video/SKILL.md (Step 3 is how to author the scene) and the references it points to.
+Read {engine}/skills/explainer-video/SKILL.md (Step 3 is how to author the scene), then only
+{engine}/skills/explainer-video/references/director-playbook.md and retention-hooks.md. Skip the style catalog (the
+style is chosen) and the voice, mixing, QA and render steps (GRIT Film Studio does those itself).
 
 THE JOB
 - Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html closely.
@@ -1757,6 +1759,7 @@ STEP_LABELS = {"queued": "Waiting to start", "start": "Starting the AI", "audio"
 def stage(job, key, text=None):
     """Move the run to a step: shown in the status section and in the log."""
     job["stage"] = key
+    job.setdefault("marks", []).append((key, time.time()))  # for the time each step took (step_times)
     job.setdefault("hit", [])
     if key not in job["hit"]:
         job["hit"].append(key)
@@ -1980,6 +1983,7 @@ def check_and_render(job, p, work, acc):
             job["log"].append(("tool", "Some frames still have small problems; rendering anyway"))
             break
         job["log"].append(("tool", "Found %d problem%s; asking the AI to fix %s" % (len(issues), "" if len(issues) == 1 else "s", "it" if len(issues) == 1 else "them")))
+        job.setdefault("marks", []).append(("fix", time.time()))  # timed apart from the check itself
         e = ai_turn(job, p, FIX_PROMPT.format(work=work, engine=ENGINE, aspect=p["aspect"],
                                               issues="\n".join("- " + str(i)[:300] for i in issues[:20])), acc)
         if e:
@@ -2110,7 +2114,21 @@ def run_job(job):
     finish(job, p, ok, "" if ok else (err or "The video couldn't be finished. See the progress log.")[:600])
 
 
+def step_times(job):
+    """How long each step took, e.g. {"scenes": 540, "check": 310, "render": 250} (seconds; repeated steps added up)."""
+    marks, out = job.get("marks") or [], {}
+    for (k, t), nxt in zip(marks, marks[1:] + [(None, time.time())]):
+        out[k] = out.get(k, 0) + int(nxt[1] - t)
+    return out
+
+
 def finish(job, p, ok, error):
+    times = step_times(job)
+    if times:  # in the feed and saved with the video, so slow steps can be found
+        p.setdefault("timings", []).append({"kind": job.get("kind"), "ai": job.get("ai"), "seconds": p.get("seconds"), "steps": times})
+        del p["timings"][:-10]
+        job["log"].append(("tool", "Time per step: " + ", ".join("%s %d:%02d" % ("fixing frame problems" if k == "fix" else STEP_LABELS.get(k, k).lower(), v // 60, v % 60)
+                                                              for k, v in times.items())))
     p["status"] = "ready" if ok else ("stopped" if job.get("cancelled") else "failed")
     p["error"] = error
     p["updated"] = now()
