@@ -1,2 +1,4 @@
-• Mac: GRIT Film Studio is now signed with an Apple Developer ID and notarized by Apple, so it opens like any other app: no more "Open Anyway" in Privacy & Security.
-• Includes everything from 1.8: fast Reels-style pacing set by your brief, and films that use your own audio file.
+• Better sound: new studio voices (pick one marked "studio voice" in Voice). They run on your computer, with no internet needed; the first film with one downloads it once (about 350 MB).
+• Real recorded sound effects (whooshes, pops, clicks, hits…) instead of synthesized ones, and every voice is cleaned up and evened out so it sits well over the music.
+• Windows: with no internet, films now get your computer's own voice instead of silence.
+• Designing the scenes: you now see how much the AI has written ("Still writing the scenes: 24 KB so far"), so a long film no longer looks stuck. If the AI really goes silent, the studio restarts it by itself.
