@@ -2,7 +2,8 @@
 """Stand-in for `opencode` in tests: speaks `run --format json` events and writes the files the studio asks for.
 FAKE_SCENE = scene HTML to use as index.html.
 FAKE_OC_BROKEN = "model=error,model=nofile,…": models that break, either with an error event (like a rate limit)
-                 or by ending the turn without saving any file. Every other model works."""
+                 or by ending the turn without saving any file, or "limit": like the real free gateway, print nothing,
+                 write the error only to OpenCode's log and hang. Every other model works."""
 import json, os, re, shutil, sys
 
 args = sys.argv[1:]
@@ -29,6 +30,14 @@ def emit(o):
     print(json.dumps(o), flush=True)
 
 
+if broken.get(model) == "limit":
+    import time
+    log = os.path.join(os.environ.get("XDG_DATA_HOME", "."), "opencode", "log")
+    os.makedirs(log, exist_ok=True)
+    with open(os.path.join(log, "opencode.log"), "a") as fh:
+        fh.write('timestamp=x level=ERROR run=1 message="stream error" providerID=opencode modelID=%s session.id=ses_x '
+                 'error.error="AI_APICallError: Free usage limit reached. Subscribe to keep going"\n' % model.split("/")[-1])
+    time.sleep(3600)
 emit({"type": "step_start", "part": {}})
 if broken.get(model) == "error":
     emit({"type": "error", "error": {"name": "APIError", "data": {"message": "Rate limit exceeded for " + model}}})

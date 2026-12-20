@@ -1929,20 +1929,66 @@ def scene_file_missing(job, p, work, acc, since, aname, scene_prompt=None):
             "try again, pick another model in Settings › AI, or use Claude." % aname)
 
 
-OC_ROTATE_MAX = 4  # free models tried for one step before giving up
+OC_ROTATE_MAX = 4  # free models that worked but broke (no file, went quiet) before giving up; turned-away ones are free
+OC_FIRST_EVENT = 180  # OpenCode says something within seconds when a model works; silence this long means it's stuck
+OC_LOG = os.path.join(AI_HOME, "opencode", "data", "opencode", "log", "opencode.log")
+OC_STREAM_ERR = re.compile(r'level=ERROR .*message="stream error".*?modelID=(\S+).*?error\.error="([^"]*)')
+
+
+def oc_friendly(model, err):
+    """OpenCode's gateway error for a free model, in plain words."""
+    low = err.lower()
+    if "free usage limit" in low or "usage limit" in low:
+        return "%s has reached its free limit for now" % model_name(model)
+    if "unavailable" in low or "overloaded" in low:
+        return "%s is unavailable right now" % model_name(model)
+    if "rate limit" in low or "429" in low or "too many requests" in low:
+        return "%s is busy (rate limit)" % model_name(model)
+    return "%s: %s" % (model_name(model), err.replace("AI_APICallError: ", "")[:160])
+
+
+def oc_log_errors(offset, model, session=None):
+    """New stream errors for this model in OpenCode's log since offset. OpenCode prints nothing when a free model is
+    limited or unavailable (it keeps retrying), so its log is the only place that says so. Returns (new offset, error)."""
+    try:
+        with open(OC_LOG, "rb") as f:
+            f.seek(0, 2)
+            end = f.tell()
+            if end < offset:  # the log was rotated
+                offset = 0
+            f.seek(offset)
+            data = f.read(end - offset).decode("utf-8", "replace")
+    except OSError:
+        return offset, ""
+    cut = data.rfind("\n") + 1  # only whole lines
+    for line in data[:cut].splitlines():
+        m = OC_STREAM_ERR.search(line)
+        if not m or m.group(1) != model_name(model):
+            continue
+        if session and "session.id=" in line and ("session.id=" + session) not in line:
+            continue
+        return offset + len(data[:cut].encode("utf-8")), oc_friendly(model, m.group(2))
+    return offset + len(data[:cut].encode("utf-8")), ""
 
 
 def model_name(m):
     return (m or "").split("/")[-1]
 
 
-def next_free_model(job):
+def quick_fail(err):
+    """A free model the gateway turned away (limit, unavailable, no answer): costs seconds, so it doesn't use up a turn."""
+    return any(w in (err or "") for w in ("free limit for now", "unavailable right now", "busy (rate limit)"))
+
+
+def next_free_model(job, quick=False):
     """OpenCode (free): the next free model to hand the work to when one breaks (errors, a rate limit, goes silent or
     doesn't save its file). OpenCode's own free models first, then free-key models (Gemini, OpenRouter)."""
     if job.get("ai") != "opencode":
         return None
     tried = job.setdefault("oc_tried", [job.get("ocModel") or settings().get("ocModel") or "opencode/big-pickle"])
-    if len(tried) >= OC_ROTATE_MAX:
+    if not quick:
+        job["oc_slow"] = job.get("oc_slow", 0) + 1
+    if job.get("oc_slow", 0) >= OC_ROTATE_MAX:
         return None
     try:
         free = [m["id"] for m in oc_models() if m.get("free")]
@@ -1962,11 +2008,14 @@ def ai_turn(job, p, prompt, acc, resume=True, retry=True):
     err = one_ai_turn(job, p, prompt, acc, resume, retry)
     while err and err != "Stopped." and not job.get("cancelled"):
         old = job.get("ocModel") or settings().get("ocModel")
-        m = next_free_model(job)
+        m = next_free_model(job, quick_fail(err))
         if not m:
             break
         job["log"].append(("tool", "The free model %s had a problem (%s), so %s takes over" % (model_name(old), err[:140], model_name(m))))
         err = one_ai_turn(job, p, prompt, acc, resume=False, retry=True)
+    if err and job.get("ai") == "opencode" and "free limit" in err:
+        return ("OpenCode's free models have reached their limit for now (%s). Try again later, add a free Google AI Studio "
+                "key in Settings › AI, or use Claude or ChatGPT." % err)
     return err
 
 
@@ -1986,19 +2035,35 @@ def one_ai_turn(job, p, prompt, acc, resume=True, retry=True):
         return "Couldn't start %s: %s" % (aname, e)
     job["proc"] = proc
     acc.error = ""
-    job["beat"], stalled = time.time(), []
+    started = job["beat"] = time.time()
+    stalled, broke, heard = [], [], []
     limit = AI_STALL if ai == "claude" else 2 * AI_STALL
+    model = (job.get("ocModel") or settings().get("ocModel") or "opencode/big-pickle") if ai == "opencode" else ""
+    try:
+        log_at = os.path.getsize(OC_LOG) if model else 0
+    except OSError:
+        log_at = 0
 
-    def watch():  # stop the AI if it goes completely quiet
+    def watch():  # stop the AI if it goes completely quiet, or (free models) the moment its model fails
+        nonlocal log_at
         while proc.poll() is None:
             if time.time() - job.get("beat", 0) > limit:
                 stalled.append(True)
                 kill_tree(proc)
                 return
-            time.sleep(5)
+            if model:
+                log_at, bad = oc_log_errors(log_at, model, acc.session or None)
+                if not bad and not heard and time.time() - started > OC_FIRST_EVENT:
+                    bad = "%s didn't answer for %d minutes" % (model_name(model), OC_FIRST_EVENT // 60)
+                if bad:
+                    broke.append(bad)
+                    kill_tree(proc)
+                    return
+            time.sleep(2 if model else 5)
     threading.Thread(target=watch, daemon=True).start()
     for line in proc.stdout:
         job["beat"] = time.time()  # any output is activity, even a part of a file being written
+        heard.append(True)
         line = line.strip()
         if not line:
             continue
@@ -2017,6 +2082,8 @@ def one_ai_turn(job, p, prompt, acc, resume=True, retry=True):
                     if l.strip() and not l.startswith("Reading additional input from stdin")).strip()[-600:]
     if job.get("cancelled"):
         return "Stopped."
+    if broke:
+        return broke[0]
     if stalled:
         if retry:
             job["log"].append(("tool", "The AI sent nothing for %d minutes, so it was restarted" % (limit // 60)))
