@@ -80,7 +80,13 @@ GROUPS = {
     "04-documentary": "True crime & investigations", "05-finance-maps": "Money, business & maps",
     "06-science-3d": "Science & how things work", "07-courses-books": "Mindset & books", "08-creative-brand": "Cinematic essays",
 }
-VOICES = [  # edge-tts voices (natural, need internet); the engine falls back to the Mac's own voice offline
+VOICES = [  # "kokoro:" voices are the studio's own (Kokoro, run on this computer, downloaded the first time one is used);
+    # the others are edge-tts voices (Microsoft, need internet). sound/voice.py falls back from one kind to the other,
+    # then to the computer's own voice.
+    ("kokoro:af_heart", "Heart · US female · studio voice"), ("kokoro:af_bella", "Bella · US female · studio voice"),
+    ("kokoro:am_michael", "Michael · US male · studio voice"), ("kokoro:am_fenrir", "Fenrir · US male, deep · studio voice"),
+    ("kokoro:am_puck", "Puck · US male, upbeat · studio voice"), ("kokoro:bf_emma", "Emma · British female · studio voice"),
+    ("kokoro:bm_george", "George · British male · studio voice"), ("kokoro:bm_fable", "Fable · British male, storyteller · studio voice"),
     ("en-US-ChristopherNeural", "Christopher · US, calm male"), ("en-US-AndrewNeural", "Andrew · US, warm male"),
     ("en-US-GuyNeural", "Guy · US, energetic male"), ("en-US-AriaNeural", "Aria · US, bright female"),
     ("en-US-JennyNeural", "Jenny · US, friendly female"), ("en-GB-RyanNeural", "Ryan · British male"),
@@ -1805,15 +1811,57 @@ def run_tool(job, args, timeout=3600):
     return ok, data, (data.get("error") or err or "").strip()[-1500:]
 
 
+KOKORO_DIR = os.path.join(TOOLS, "kokoro")
+KOKORO_FILES = {name: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/" + name
+                for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin")}
+KOKORO_LOCK = threading.Lock()
+
+
+def kokoro_ready():
+    return all(os.path.exists(os.path.join(KOKORO_DIR, n)) for n in KOKORO_FILES) and \
+        run_ok([py_wrapper(), "-c", "import kokoro_onnx"], timeout=120)[0]
+
+
+def install_kokoro(job):
+    """The studio voice (Kokoro-82M, Apache-2.0, through ONNX Runtime): about 350 MB, once. Returns "" or why not."""
+    with KOKORO_LOCK:
+        if kokoro_ready():
+            return ""
+        if not run_ok([py_wrapper(), "-c", "import sys; sys.exit(sys.version_info < (3, 10))"], timeout=60)[0]:
+            return "it needs Python 3.10 or later"
+        job["log"].append(("tool", "Installing the studio voice (first time only, about 350 MB)"))
+        r = subprocess.run([PY_EXE, "-m", "pip", "install", "-q", "--disable-pip-version-check", "--target", PYLIB, "kokoro-onnx"],
+                           capture_output=True, text=True, timeout=1800)
+        if r.returncode != 0:
+            return "its packages didn't install: " + (r.stderr or r.stdout or "")[-200:]
+        try:
+            for name, url in KOKORO_FILES.items():
+                dest = os.path.join(KOKORO_DIR, name)
+                if not os.path.exists(dest):
+                    download(url, dest + ".part")
+                    os.replace(dest + ".part", dest)
+        except Exception as e:
+            return "the voice model didn't download (%s)" % str(e)[-200:]
+        return "" if kokoro_ready() else "it didn't start after installing"
+
+
 def record_voice(job, p, work):
     stage(job, "voice")
-    ok, data, err = run_tool(job, [py_wrapper(), os.path.join(ENGINE, "core", "audio", "tts_align.py"), "--script-file",
-                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", voice_rate(p), "--out-wav", os.path.join(work, "out", "voice.wav"),
+    if p["voice"].startswith("kokoro:"):
+        why = install_kokoro(job)
+        if why:
+            job["log"].append(("tool", "The studio voice couldn't be installed (%s), so an online voice is used" % why))
+    ok, data, err = run_tool(job, [py_wrapper(), os.path.join(APP_DIR, "sound", "voice.py"), "--script-file",
+                                   os.path.join(work, "narration.txt"), "--voice", p["voice"], "--rate", voice_rate(p), "--models", KOKORO_DIR,
+                                   "--out-wav", os.path.join(work, "out", "voice.wav"),
                                    "--out-json", os.path.join(work, "out", "captions.json"), "--out-srt", os.path.join(work, "out", "captions.srt")])
     if not ok:
         return None, "Couldn't record the voice: " + err
-    if data.get("engine") == "offline-fallback":
-        job["log"].append(("tool", "No internet for the natural voice, so the Mac's own voice was used"))
+    chosen = "kokoro" if p["voice"].startswith("kokoro:") else "edge-tts"
+    if data.get("engine") == "system":
+        job["log"].append(("tool", "The chosen voice couldn't be used (no internet?), so the computer's own voice was used"))
+    elif data.get("engine") and data.get("engine") != chosen:
+        job["log"].append(("tool", "The chosen voice couldn't be used, so a similar %s voice was used" % ("online" if data["engine"] == "edge-tts" else "studio")))
     cap = load_json(os.path.join(work, "out", "captions.json"), {})
     p["voice_hash"] = text_hash(os.path.join(work, "narration.txt"))
     return cap, ""

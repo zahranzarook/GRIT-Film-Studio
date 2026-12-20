@@ -1,0 +1,281 @@
+{
+ "source": "SFX Kit by Wyzowl, https://github.com/wyzowl/sfx-kit (CC0 1.0, no credit required)",
+ "effects": {
+  "whoosh": [
+   "whoosh-medium-medium",
+   "whoosh-fast-medium",
+   "whoosh-medium-soft"
+  ],
+  "pop": [
+   "pop-medium-bubble",
+   "pop-medium-in",
+   "pop-large-in"
+  ],
+  "click": [
+   "click-mouse-medium",
+   "click-tap-firm",
+   "click-button-firm"
+  ],
+  "keystroke": [
+   "keyboard-letter-medium",
+   "keyboard-letter-firm",
+   "keyboard-space-medium"
+  ],
+  "marker": [
+   "writing-highlighter",
+   "writing-marker-tick"
+  ],
+  "riser": [
+   "riser-1s-soft",
+   "riser-1s-strong"
+  ],
+  "sub_drop": [
+   "bass-sub-drop-short",
+   "impact-deep-soft"
+  ],
+  "chime": [
+   "tone-ding-mid",
+   "notification-success-chime",
+   "shimmer-short-bright"
+  ],
+  "radar_ping": [
+   "digital-blip-clear",
+   "tone-ding-high"
+  ],
+  "paper_flip": [
+   "props-page-turn",
+   "foley-paper-slide"
+  ],
+  "data_tick": [
+   "data-tick",
+   "digital-blip-subtle",
+   "data-number-land"
+  ],
+  "glitch": [
+   "digital-glitch-clear",
+   "digital-glitch-subtle"
+  ],
+  "shutter": [
+   "mechanical-shutter-light",
+   "mechanical-shutter-heavy"
+  ],
+  "stamp": [
+   "impact-heavy-firm",
+   "impact-medium-hard"
+  ]
+ },
+ "aliases": {
+  "ui_click": "click",
+  "typewriter": "keystroke",
+  "highlighter": "marker",
+  "impact": "sub_drop",
+  "stomp": "sub_drop",
+  "paper": "paper_flip"
+ },
+ "sounds": {
+  "whoosh-medium-medium": {
+   "lufs": -20.5,
+   "under_voiceover_db": -3,
+   "sync": 0.209,
+   "duration": 0.517
+  },
+  "whoosh-fast-medium": {
+   "lufs": -20.5,
+   "under_voiceover_db": -3,
+   "sync": 0.096,
+   "duration": 0.252
+  },
+  "whoosh-medium-soft": {
+   "lufs": -24,
+   "under_voiceover_db": -2,
+   "sync": 0.229,
+   "duration": 0.543
+  },
+  "pop-medium-bubble": {
+   "lufs": -22.5,
+   "under_voiceover_db": -2,
+   "sync": 0.011,
+   "duration": 0.126
+  },
+  "pop-medium-in": {
+   "lufs": -22.5,
+   "under_voiceover_db": -2,
+   "sync": 0.011,
+   "duration": 0.06
+  },
+  "pop-large-in": {
+   "lufs": -20,
+   "under_voiceover_db": -2,
+   "sync": 0.011,
+   "duration": 0.112
+  },
+  "click-mouse-medium": {
+   "lufs": -27,
+   "under_voiceover_db": -1,
+   "sync": 0.009,
+   "duration": 0.092
+  },
+  "click-tap-firm": {
+   "lufs": -25,
+   "under_voiceover_db": -1,
+   "sync": 0.009,
+   "duration": 0.024
+  },
+  "click-button-firm": {
+   "lufs": -25,
+   "under_voiceover_db": -1,
+   "sync": 0.009,
+   "duration": 0.02
+  },
+  "keyboard-letter-medium": {
+   "lufs": -27.5,
+   "under_voiceover_db": -1,
+   "sync": 0.009,
+   "duration": 0.083
+  },
+  "keyboard-letter-firm": {
+   "lufs": -25,
+   "under_voiceover_db": -1,
+   "sync": 0.009,
+   "duration": 0.081
+  },
+  "keyboard-space-medium": {
+   "lufs": -27.5,
+   "under_voiceover_db": -1,
+   "sync": 0.009,
+   "duration": 0.103
+  },
+  "writing-highlighter": {
+   "lufs": -27,
+   "under_voiceover_db": -1,
+   "sync": 0,
+   "duration": 0.381
+  },
+  "writing-marker-tick": {
+   "lufs": -25,
+   "under_voiceover_db": -1,
+   "sync": 0.15,
+   "duration": 0.243
+  },
+  "riser-1s-soft": {
+   "lufs": -24,
+   "under_voiceover_db": -3,
+   "sync": 0.982,
+   "duration": 1.19
+  },
+  "riser-1s-strong": {
+   "lufs": -20,
+   "under_voiceover_db": -5,
+   "sync": 0.984,
+   "duration": 1.216
+  },
+  "bass-sub-drop-short": {
+   "lufs": -21,
+   "under_voiceover_db": -8,
+   "sync": 0.021,
+   "duration": 1.175
+  },
+  "impact-deep-soft": {
+   "lufs": -19,
+   "under_voiceover_db": -7,
+   "sync": 0.045,
+   "duration": 1.276
+  },
+  "tone-ding-mid": {
+   "lufs": -23,
+   "under_voiceover_db": -3,
+   "sync": 0,
+   "duration": 1.064
+  },
+  "notification-success-chime": {
+   "lufs": -22.5,
+   "under_voiceover_db": -3,
+   "sync": 0,
+   "duration": 0.963
+  },
+  "shimmer-short-bright": {
+   "lufs": -23.5,
+   "under_voiceover_db": -3,
+   "sync": 0.013,
+   "duration": 0.511
+  },
+  "digital-blip-clear": {
+   "lufs": -22,
+   "under_voiceover_db": -2,
+   "sync": 0.011,
+   "duration": 0.163
+  },
+  "tone-ding-high": {
+   "lufs": -23,
+   "under_voiceover_db": -3,
+   "sync": 0,
+   "duration": 0.812
+  },
+  "props-page-turn": {
+   "lufs": -26,
+   "under_voiceover_db": -3,
+   "sync": 0,
+   "duration": 0.54
+  },
+  "foley-paper-slide": {
+   "lufs": -25,
+   "under_voiceover_db": -2,
+   "sync": 0.006,
+   "duration": 0.492
+  },
+  "data-tick": {
+   "lufs": -28,
+   "under_voiceover_db": -2,
+   "sync": 0.008,
+   "duration": 0.018
+  },
+  "digital-blip-subtle": {
+   "lufs": -26,
+   "under_voiceover_db": -2,
+   "sync": 0.011,
+   "duration": 0.137
+  },
+  "data-number-land": {
+   "lufs": -22,
+   "under_voiceover_db": -2,
+   "sync": 0.011,
+   "duration": 0.233
+  },
+  "digital-glitch-clear": {
+   "lufs": -22,
+   "under_voiceover_db": -2,
+   "sync": 0.018,
+   "duration": 0.24
+  },
+  "digital-glitch-subtle": {
+   "lufs": -26,
+   "under_voiceover_db": -2,
+   "sync": 0.02,
+   "duration": 0.164
+  },
+  "mechanical-shutter-light": {
+   "lufs": -25,
+   "under_voiceover_db": -2,
+   "sync": 0.01,
+   "duration": 0.11
+  },
+  "mechanical-shutter-heavy": {
+   "lufs": -22.5,
+   "under_voiceover_db": -3,
+   "sync": 0.01,
+   "duration": 0.184
+  },
+  "impact-heavy-firm": {
+   "lufs": -19,
+   "under_voiceover_db": -4,
+   "sync": 0.011,
+   "duration": 0.3
+  },
+  "impact-medium-hard": {
+   "lufs": -22,
+   "under_voiceover_db": -3,
+   "sync": 0.01,
+   "duration": 0.162
+  }
+ }
+}
