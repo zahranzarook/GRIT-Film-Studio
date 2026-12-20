@@ -1,4 +1,4 @@
-• Faster rendering: the film is rendered in several parts at once on your computer's cores, then joined (same picture as before).
-• Every video now ends with "Time per step" in the progress log, showing how long each step took, so slow steps can be found and sped up.
-• Designing the scenes reads less before it starts writing.
-• Includes everything from 1.9.0: studio voices, real recorded sound effects, cleaner voice, live "Still writing the scenes" progress and an automatic restart if the AI goes silent.
+• Faster, more engaging videos in every style: a hook in the first second and a new shot every 1.5–2.5 seconds. Graphics fill the whole frame, the camera always moves, and every word pops in exactly when it's spoken. Key words and numbers get their own animated visuals. Your brief still decides: ask for "slow and calm" and you get that.
+• Fixed: "The film couldn't be rendered … Easing.easeInOutQuad is not a function".
+• If the online voice can't be reached (no internet or a firewall), the studio voice is installed and used instead of the video failing.
+• On-screen words are timed to each spoken word, for your own audio too.

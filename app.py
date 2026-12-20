@@ -1600,6 +1600,10 @@ PACING = """- PACING AND MOTION: the creator's brief decides, not the engine or 
     8. SPEED: elements enter in 0.2-0.4 s with Easing.easeOutExpo, easeOutQuint, easeOutBack or spring(); no fade longer
        than 0.5 s.
     9. ENDING: finish on a strong, clean final frame (the payoff or key line), held about 1 second.
+    10. READABLE: text over a screen, photo or busy picture always gets a solid or dark backing (a pill, a card, a
+        shadow band) or a strong outline, so it reads at a glance on a phone. Never light text on a light picture.
+    11. NO EMPTY MOMENTS: even between words and during transitions the frame is full; the next shot's picture is
+        already there when its first word appears, and no placeholder or blank box is ever left on screen.
   - Whatever the pace, every headline stays on screen long enough to read, and words never overlap or leave the frame."""
 LEGACY_PACING = "- Plan 4-8 acts, a new visual idea every 3.5-5 seconds, and a strong first 3 seconds."
 
