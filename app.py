@@ -1522,8 +1522,10 @@ style is chosen) and the voice, mixing, QA and render steps (GRIT Film Studio do
 
 THE JOB
 - Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html closely.
-  Match its look, materials, palette, camera language, typography and caption treatment. Reuse its helper code where it
-  fits, but build NEW scenes for this narration; never just retitle the demo.
+  Match its look, materials, palette, camera language, typography and caption treatment. Its look IS the product: if
+  the demo builds 3D or layered 2.5D shots (geometry, lights, shadows, textures, a moving camera), every shot of yours is
+  built the same way, never flat boxes and plain text on a background. Start from the demo's rendering and helper code
+  and replace its shots with NEW ones for this narration; never just retitle the demo, never a simpler rewrite.
 - Aspect: {aspect} ({orient}). Make every scene native to this aspect.
 - Creator's brief (their own words; follow it): {notes}
 {audio}
@@ -1533,6 +1535,18 @@ THE JOB
 
 Write the scene to {work}/index.html (one file, same structure as the demo: it imports from /core/runtime/...).
 Finish with a 2-3 line summary of the film.
+""" + RULES
+
+REVIEW_PROMPT = """Director's pass on {work}/index.html. Open it next to {engine}/styles/{style}/demo/index.html and grade
+it honestly against this list. Then edit {work}/index.html to fix everything that falls short (improve it in place; never
+replace it with a smaller or simpler version):
+1. LOOK: a frame of yours would pass as the same series as the demo: the same way of building shots (3D or layered
+   depth, lights, materials, textures, camera moves if the demo has them), palette, typography and caption treatment.
+2. CUTS: a new shot, angle or composition every 1.5-2.5 s unless the creator's brief asks otherwise. Count your shots.
+3. MOTION: the camera never stops, every spoken word arrives with motion at its word time, entrances take 0.2-0.4 s.
+4. FULL FRAME: layered foreground, middle and background in every shot; no empty boxes, blank bars or bare areas.
+5. HOOK AND BREAKS: something striking within 1.5 s, and a pattern break every 5-7 s.
+Keep the timing, the words and window.READY working. Finish with your shot count and one line per point.
 """ + RULES
 
 FIX_PROMPT = """GRIT Film Studio checked every frame of {work}/index.html ({aspect}) and found these problems:
@@ -1684,7 +1698,8 @@ def other_cmd(ai, prompt, resume=None, model=None):
     env = ai_env()
     if ai == "codex":
         codex = tool("codex")
-        opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"']
+        opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c",
+                'model_reasoning_effort="%s"' % (s.get("codexEffort") or "high")]
         if s.get("codexModel"):
             opts += ["-m", s["codexModel"]]
         cmd = codex + ["exec", "resume"] + opts + [resume, prompt] if resume else codex + ["exec"] + opts + [prompt]
@@ -2352,6 +2367,17 @@ def run_job(job):
                 err = ai_turn(job, p, sp, acc, resume=bool(p.get("session")))
                 if not err and not os.path.exists(os.path.join(work, "index.html")):
                     err = scene_file_missing(job, p, work, acc, t_scene, aname, sp)
+                if not err:
+                    # every AI tends to stop at a first draft: one more pass against the style and the motion rules
+                    job["log"].append(("tool", "Polishing the scenes against the style and the motion rules"))
+                    keep = open(os.path.join(work, "index.html"), encoding="utf-8").read()
+                    rev = ai_turn(job, p, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"]), acc)
+                    scene_f = os.path.join(work, "index.html")
+                    if rev or not os.path.exists(scene_f) or os.path.getsize(scene_f) < len(keep.encode("utf-8")) * 0.6:
+                        # the pass broke or gutted the scene: keep the first draft, the film still gets made
+                        with open(scene_f, "w", encoding="utf-8") as fh:
+                            fh.write(keep)
+                        job["log"].append(("tool", "The polishing pass didn't work out, so the first draft is used"))
         else:
             before = text_hash(narr)
             stage(job, "change", "Making your changes: " + job["note"][:160])
