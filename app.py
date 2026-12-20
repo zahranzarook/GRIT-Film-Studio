@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.5"
+APP_VERSION = "1.9.6"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -1516,9 +1516,9 @@ Don't invent facts, numbers or quotes; if unsure, keep claims general.
 """ + RULES
 
 SCENE_PROMPT = """You are building a finished explainer video scene with the explainer-video engine at {engine}.
-Read {engine}/skills/explainer-video/SKILL.md (Step 3 is how to author the scene), then only
-{engine}/skills/explainer-video/references/director-playbook.md and retention-hooks.md. Skip the style catalog (the
-style is chosen) and the voice, mixing, QA and render steps (GRIT Film Studio does those itself).
+Read {engine}/skills/explainer-video/SKILL.md, Step 3 only (how to author the scene). Skip everything else in it and
+its references: the style is chosen, the rules below replace the playbook, and GRIT Film Studio does the voice, mixing,
+QA and render itself. Work fast: read only what you need, then write the whole scene in one go.
 
 THE JOB
 - Style: {style}. Read {engine}/styles/{style}/STYLE.md and study {engine}/styles/{style}/demo/index.html for its
@@ -1541,7 +1541,9 @@ Finish with a 2-3 line summary of the film.
 POLISH_LIMIT = 15 * 60  # the polishing pass is a bonus: past this, the first draft is used
 
 REVIEW_PROMPT = """Director's pass on {work}/index.html. {sheet}Open it next to {engine}/styles/{style}/demo/index.html
-and grade it honestly against this list. Then edit {work}/index.html to fix everything that falls short (improve it in place; never
+and grade it honestly against this list.
+{findings}
+Then edit {work}/index.html to fix everything that falls short (improve it in place; never
 replace it with a smaller or simpler version):
 0. STORY: read the narration sentence by sentence next to your shot list. Every person, place, object, amount and
    action it names must be visible and moving at the moment it is said (three men: three animated figures; an
@@ -1722,7 +1724,7 @@ def other_cmd(ai, prompt, resume=None, model=None):
     if ai == "codex":
         codex = tool("codex")
         opts = ["--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"', "-c",
-                'model_reasoning_effort="%s"' % (s.get("codexEffort") or "high")]
+                'model_reasoning_effort="%s"' % (s.get("codexEffort") or "medium")]
         if s.get("codexModel"):
             opts += ["-m", s["codexModel"]]
         cmd = codex + ["exec", "resume"] + opts + [resume, prompt] if resume else codex + ["exec"] + opts + [prompt]
@@ -2279,28 +2281,6 @@ def text_hash(path):
         return ""
 
 
-def contact_sheet(job, p, html, dest):
-    """One picture of the whole film: a frame every second (or so), left to right, top to bottom, so the AI can SEE
-    its film the way a viewer would, not only read its code. Returns True when made."""
-    out = os.path.join(os.path.dirname(html), "out", "_sheet")
-    shutil.rmtree(out, ignore_errors=True)
-    node = which("node") or "node"
-    ok, data, err = run_tool(job, [node, os.path.join(APP_DIR, "engine_run.mjs"), "frames", html, p["aspect"], out, "1"], timeout=900)
-    n = len(data.get("times") or [])
-    made = False
-    if ok and n:
-        cols = 10 if p["aspect"] == "9:16" else 6
-        rows = (n + cols - 1) // cols
-        tw = 1080 // cols
-        th = tw * 16 // 9 if p["aspect"] == "9:16" else (tw if p["aspect"] == "1:1" else tw * 9 // 16)
-        r = subprocess.run([which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-i", os.path.join(out, "f%04d.jpg"), "-vf",
-                            "scale=%d:%d,tile=%dx%d:padding=4:color=white" % (tw, th, cols, rows), "-frames:v", "1", "-q:v", "4", dest],
-                           capture_output=True, timeout=300)
-        made = r.returncode == 0 and os.path.exists(dest)
-    shutil.rmtree(out, ignore_errors=True)
-    return made
-
-
 def improve_scene(job, p, work, acc, prompt, label, what, limit=None):
     """An optional AI pass over a scene that already works. If it fails, takes too long, guts the file or breaks the
     scene, the scene as it was is put back, so the film still gets made."""
@@ -2331,14 +2311,21 @@ def uses_three(path):
     return 'from "three"' in text or "from 'three'" in text or "three.module" in text
 
 
-def film_variety(job, p, html):
+def film_variety(job, p, html, sheet=None):
     """Look at the film one frame a second (like a viewer skimming it) and say what's wrong, in words the AI can act
-    on. Returns (problems, stats)."""
+    on; with sheet, also save those frames as one contact-sheet picture there. Returns (problems, stats)."""
     out = os.path.join(os.path.dirname(html), "out", "_frames")
     shutil.rmtree(out, ignore_errors=True)
     node = which("node") or "node"
     ok, data, err = run_tool(job, [node, os.path.join(APP_DIR, "engine_run.mjs"), "frames", html, p["aspect"], out, "1"], timeout=900)
     times = data.get("times") or []
+    if sheet and ok and times:
+        cols = 10 if p["aspect"] == "9:16" else 6
+        tw = 1080 // cols
+        th = tw * 16 // 9 if p["aspect"] == "9:16" else (tw if p["aspect"] == "1:1" else tw * 9 // 16)
+        subprocess.run([which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-i", os.path.join(out, "f%04d.jpg"), "-vf",
+                        "scale=%d:%d,tile=%dx%d:padding=4:color=white" % (tw, th, cols, (len(times) + cols - 1) // cols),
+                        "-frames:v", "1", "-q:v", "4", sheet], capture_output=True, timeout=300)
     if not ok or len(times) < 8:
         shutil.rmtree(out, ignore_errors=True)
         return [], {}
@@ -2386,40 +2373,51 @@ VARIETY_SAME = 12        # two frames this close (mean grey difference, 0-255) a
 VARIETY_MIN_RATIO = 0.45  # good films: 0.75-1.0 different pictures per sampled second; a few looping layouts: ~0.2
 VARIETY_MIN_CHANGE = 18   # good films change 35-55 between seconds; a static one ~10
 
-WATCH_PROMPT = """GRIT Film Studio watched {work}/index.html one frame per second, like a viewer, and it isn't there yet:
-{problems}
-{sheet}
-Rebuild what's wrong in {work}/index.html (improve it in place; never a smaller or simpler version). Go through the
-narration sentence by sentence and give each one its own shot that SHOWS what it says (MOTION RULE 6), with something
-new every 1-2 seconds. {look}Keep the timing, the words and window.READY working.
-""" + RULES
+DIRECTOR_LIMIT = 10 * 60  # the one pass after the first draft; past this, the draft is used
+FIX_LIMIT = 6 * 60  # a quick text fix after it
 
 
-def watch_film(job, p, work, acc):
-    """The studio's own look at the film before the frame check: is it built like the style (3D when the style is 3D),
-    and does the picture really change, shot by shot? If not, the AI gets one more pass with exactly what's wrong."""
+def director_pass(job, p, work, acc):
+    """After the first draft, the studio checks the film itself (every frame's text, 3D or flat, how often the picture
+    changes, a contact sheet of the whole film) and hands ALL of it to the AI in one director's pass. One pass, not
+    several in a row, keeps a video at 15-20 minutes."""
     html = os.path.join(work, "index.html")
-    demo = os.path.join(ENGINE, "styles", p["style"], "demo", "index.html")
-    problems, look = [], ""
-    if uses_three(demo) and not uses_three(html):
-        problems.append("The style is built in 3D (three.js: geometry, lights, materials, a moving camera) but this film "
-                        "is drawn flat in 2D. Rebuild every shot in 3D the way the style's demo does.")
-        look = "Build it in 3D with three.js like %s/styles/%s/demo/index.html. " % (ENGINE, p["style"])
-    vp, stats = film_variety(job, p, html)
-    problems += vp
-    if stats:
-        job["log"].append(("tool", "Watched the film: %d different pictures in %d seconds" % (stats["pictures"], stats["samples"])))
-    if not problems or job.get("cancelled"):
+    job["log"].append(("tool", "Watching the film and checking every frame"))
+    node = which("node") or "node"
+    ok, data, cerr = run_tool(job, [node, os.path.join(APP_DIR, "engine_run.mjs"), "check", html, p["aspect"]], timeout=900)
+    if job.get("cancelled"):
         return
-    sheet = os.path.join(work, "out", "look.jpg")
-    sheet = ("See it yourself: open the image %s (one frame per second, left to right, top to bottom, from 0.5 s)."
-             % sheet) if contact_sheet(job, p, html, sheet) else ""
-    improve_scene(job, p, work, acc, WATCH_PROMPT.format(work=work, engine=ENGINE, problems="\n".join("- " + x for x in problems), look=look, sheet=sheet),
-                  "The film looks too %s, so the AI rebuilds it" % ("flat" if look else "repetitive"), "The rebuild", limit=20 * 60)
-    if not job.get("cancelled"):
-        vp, stats = film_variety(job, p, html)
+    findings, look = [], ""
+    opened = bool(data.get("passed") or data.get("issues")) and not data.get("error")
+    if not opened:
+        findings.append("The scene doesn't load or never sets window.READY (%s). Fix this first."
+                        % (data.get("error") or cerr or "no details")[:500])
+    else:
+        demo = os.path.join(ENGINE, "styles", p["style"], "demo", "index.html")
+        if uses_three(demo) and not uses_three(html):
+            findings.append("The style is built in 3D (three.js: geometry, lights, materials, a moving camera) but this "
+                            "film is drawn flat in 2D. Rebuild the shots in 3D the way the style's demo does.")
+        sheet = os.path.join(work, "out", "look.jpg")
+        problems, stats = film_variety(job, p, html, sheet)
+        findings += problems
         if stats:
-            job["log"].append(("tool", "Watched it again: %d different pictures in %d seconds" % (stats["pictures"], stats["samples"])))
+            job["log"].append(("tool", "Watched the film: %d different pictures in %d seconds" % (stats["pictures"], stats["samples"])))
+        if os.path.exists(sheet):
+            look = ("FIRST LOOK AT YOUR FILM: open the image %s. It shows one frame per second, left to right, top to "
+                    "bottom (from 0.5 s, then 1.5 s, 2.5 s...). Judge it with your eyes, like a viewer: does every sentence "
+                    "get its own picture of what it says, does the picture keep changing, is anything flat, empty, "
+                    "repeated, cropped or hard to read? " % sheet)
+        issues = data.get("issues") or []
+        if issues:
+            findings.append("The frame check found text problems: " + "; ".join(str(i)[:200] for i in issues[:12]) +
+                            ". Move or resize text so nothing is clipped at the edges or overlaps other text.")
+    found = ("THE STUDIO'S OWN CHECKS FOUND (fix all of these):\n" + "\n".join("- " + f for f in findings)) if findings \
+        else "The studio's own checks found nothing wrong; make it better still."
+    if job.get("cancelled"):
+        return
+    improve_scene(job, p, work, acc, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"], sheet=look, findings=found),
+                  "Director's pass: fixing everything the studio found" if findings else "Director's pass: polishing the film",
+                  "The director's pass", limit=DIRECTOR_LIMIT)
 
 
 def scene_opens(job, p, html):
@@ -2435,7 +2433,8 @@ def check_and_render(job, p, work, acc):
     runner = os.path.join(APP_DIR, "engine_run.mjs")
     node = which("node") or "node"
     last_good = None  # the scene as it was when it last loaded and went through the frames
-    for rnd in range(4):
+    rounds = 2  # the director's pass already fixed what the check found: one quick fix round at most
+    for rnd in range(rounds):
         stage(job, "check", "Checking every frame for problems")
         ok, data, err = run_tool(job, [node, runner, "check", html, p["aspect"]], timeout=900)
         if job.get("cancelled"):
@@ -2453,13 +2452,24 @@ def check_and_render(job, p, work, acc):
         if opened:
             last_good = open(html, encoding="utf-8").read()
         issues = data.get("issues") or ([err] if err else ["The check couldn't open the scene."])
-        if rnd == 3:
+        if rnd == rounds - 1:
             job["log"].append(("tool", "Some frames still have small problems; rendering anyway"))
             break
         job["log"].append(("tool", "Found %d problem%s; asking the AI to fix %s" % (len(issues), "" if len(issues) == 1 else "s", "it" if len(issues) == 1 else "them")))
         job.setdefault("marks", []).append(("fix", time.time()))  # timed apart from the check itself
-        e = ai_turn(job, p, FIX_PROMPT.format(work=work, engine=ENGINE, aspect=p["aspect"],
-                                              issues="\n".join("- " + str(i)[:300] for i in issues[:20])), acc)
+        job["turn_deadline"] = time.time() + FIX_LIMIT
+        try:
+            e = ai_turn(job, p, FIX_PROMPT.format(work=work, engine=ENGINE, aspect=p["aspect"],
+                                                  issues="\n".join("- " + str(i)[:300] for i in issues[:20])), acc)
+        finally:
+            job.pop("turn_deadline", None)
+        if job.get("cancelled"):
+            return "Stopped."
+        if e and last_good is not None:  # the fix didn't finish: render the scene as it was
+            with open(html, "w", encoding="utf-8") as fh:
+                fh.write(last_good)
+            job["log"].append(("tool", "The fix didn't finish, so the scene as it was is rendered"))
+            break
         if e:
             return e
     out_mp4, poster, voice = (os.path.join(work, "out", n) for n in ("film.mp4", "poster.webp", "voice.wav"))
@@ -2554,18 +2564,8 @@ def run_job(job):
                 err = ai_turn(job, p, sp, acc, resume=bool(p.get("session")))
                 if not err and not os.path.exists(os.path.join(work, "index.html")):
                     err = scene_file_missing(job, p, work, acc, t_scene, aname, sp)
-                if not err:
-                    # every AI tends to stop at a first draft: one more pass against the style and the motion rules
-                    sheet = os.path.join(work, "out", "look.jpg")
-                    look = (("FIRST LOOK AT YOUR FILM: open the image %s. It shows one frame per second of the film, left "
-                             "to right, top to bottom (1st frame at 0.5 s, then 1.5 s, 2.5 s...). Judge it with your eyes, "
-                             "like a viewer: does every sentence get its own picture of what it says, does the picture keep "
-                             "changing, is anything flat, empty, repeated, cropped or hard to read? " % sheet)
-                            if contact_sheet(job, p, os.path.join(work, "index.html"), sheet) else "")
-                    improve_scene(job, p, work, acc, REVIEW_PROMPT.format(work=work, engine=ENGINE, style=p["style"], sheet=look),
-                                  "Polishing the scenes against the style and the motion rules", "The polishing pass")
                 if not err and not job.get("cancelled"):
-                    watch_film(job, p, work, acc)
+                    director_pass(job, p, work, acc)
         else:
             before = text_hash(narr)
             stage(job, "change", "Making your changes: " + job["note"][:160])
