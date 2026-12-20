@@ -38,6 +38,27 @@ KEYCHAIN_SERVICE = "GRIT Film Studio"
 IS_MAC = sys.platform == "darwin"
 IS_WIN = os.name == "nt"
 EXE = ".exe" if IS_WIN else ""
+
+
+def _from_store():
+    """True when this copy was installed from the Microsoft Store (it runs inside an MSIX package). The Store then
+    delivers every update, so the studio never checks for or installs one itself. FILM_STUDIO_CHANNEL=store|web
+    decides it in tests."""
+    ch = os.environ.get("FILM_STUDIO_CHANNEL", "").strip().lower()
+    if ch in ("store", "web"):
+        return ch == "store"
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        n = ctypes.c_uint32(0)
+        # No package: APPMODEL_ERROR_NO_PACKAGE (15700). In a package, with no buffer: ERROR_INSUFFICIENT_BUFFER (122).
+        return ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(n), None) != 15700
+    except Exception:  # noqa: BLE001
+        return False
+
+
+FROM_STORE = _from_store()
 if IS_WIN:
     # On Windows the studio runs without a console (pythonw.exe). Each program it starts gets a console of its own that
     # is never shown, and everything that program starts (the engine's ffmpeg and Python) shares it, so no black
@@ -736,6 +757,8 @@ def _download_ok(url):
 
 
 def check_updates(force=False):
+    if FROM_STORE:  # the Microsoft Store updates this copy
+        return UPDATE
     if not force and time.time() - UPDATE["checked"] < 6 * 3600:
         return UPDATE
     UPDATE["checked"] = time.time()
@@ -817,6 +840,9 @@ def update_available_here():
 
 
 def update_state():
+    if FROM_STORE:
+        return {"current": APP_VERSION, "available": False, "store": True, "source": "Microsoft Store", "latest": "", "notes": "",
+                "page": "", "canInstall": False, "why": "", "checked": 0, "error": "", "install": dict(UPD_INSTALL)}
     d = update_available_here()
     return {"current": APP_VERSION, "available": bool(d), "source": UPDATE_URL, "latest": (d or {}).get("version", ""),
             "notes": (d or {}).get("notes", ""), "page": (d or {}).get("page", ""),
@@ -827,6 +853,8 @@ def update_state():
 def install_update():
     if UPD_INSTALL["state"] in ("downloading", "installing", "restarting"):
         return
+    if FROM_STORE:
+        raise RuntimeError("The Microsoft Store updates GRIT Film Studio for you.")
     d = update_available_here()
     if not d:
         raise RuntimeError("You already have the newest version.")
@@ -2198,7 +2226,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"items": check(), "setup": {"running": SETUP["running"], "done": SETUP["done"], "error": SETUP["error"],
                                    "steps": [{"id": k, "name": n, "state": SETUP["steps"].get(k) or ("done" if step_ok(k) else "todo")} for k, n in STEPS]}})
         if path == "/api/ping":
-            return self.send(200, {"app": "grit-film-studio", "version": APP_VERSION})
+            return self.send(200, {"app": "grit-film-studio", "version": APP_VERSION, "store": FROM_STORE})
         if path == "/api/busy":
             return self.send(200, {"busy": bool(busy()),
                                    "making": any(j["status"] in ("queued", "working") for j in JOBS.values())})
@@ -2604,6 +2632,8 @@ def launch(window=True):
         env = dict(os.environ)
         if IS_WIN:
             env.setdefault("FILM_STUDIO_BUNDLE", os.path.dirname(APP_DIR))  # {app}\studio\app.py -> {app}
+        if FROM_STORE:
+            env["FILM_STUDIO_CHANNEL"] = "store"
         subprocess.Popen([sys.executable, os.path.join(src, "app.py"), "--no-browser"], stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                          start_new_session=True, cwd=src, env=env)
         for _ in range(60):
