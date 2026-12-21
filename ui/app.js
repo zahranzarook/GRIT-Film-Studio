@@ -430,9 +430,10 @@ async function loadUpdate(force) {
   try { u = await api("/api/update" + (force ? "?force=1" : "")); }
   catch (e) { if (S.update && UPD_ACTIVE.includes(S.update.install.state)) updPoll = setTimeout(() => loadUpdate(), 1500); return; }
   if (S.update && S.update.current && u.current !== S.update.current) return location.reload();
-  S.update = u; renderUpdate();
+  S.update = u; renderUpdate(); updatePopup(u);
   clearTimeout(updPoll);
-  updPoll = setTimeout(() => loadUpdate(), UPD_ACTIVE.includes(u.install.state) ? 1000 : 30 * 60 * 1000);
+  S.updEarly = (S.updEarly || 0) + 1;  // the studio's own check runs a few seconds after it opens: ask again soon
+  updPoll = setTimeout(() => loadUpdate(), UPD_ACTIVE.includes(u.install.state) ? 1000 : (!u.available && S.updEarly <= 4) ? 10000 : 30 * 60 * 1000);
   return u;
 }
 function updProgress(i) {
@@ -452,6 +453,18 @@ function updLine(u, inBar) {
     ${u.notes ? `<button class="btn ghost" data-upd="notes">What's new</button>` : ""}
     ${u.canInstall ? `<button class="btn" data-upd="install">Update now</button>` : `<span class="muted">${esc(u.why)}</span> ${download}`}
     ${inBar ? `<button class="btn ghost" data-upd="later">Later</button>` : ""}`;
+}
+// Each time the studio opens with a new version waiting, it says so in a popup (once per opening; "Later" only closes it).
+function updatePopup(u) {
+  if (S.updPopped || !u || !u.available || u.store || u.install.state) return;
+  if (!$("#sheet").hidden) { setTimeout(() => updatePopup(S.update), 5000); return; }  // something else is open: ask a bit later
+  S.updPopped = true;
+  const download = u.page ? `<a class="btn" href="${esc(u.page)}" data-ext>Download it</a>` : "";
+  openSheet(`<h2>Update available: version ${esc(u.latest)}</h2>
+    <p class="muted">You have ${esc(u.current)}. Updating takes about a minute: the studio closes, installs it and opens again. Your sign-ins, settings and videos stay.</p>
+    ${u.notes ? `<h3 style="margin-top:14px">What's new</h3><div class="notes">${esc(u.notes).replace(/\n/g, "<br>")}</div>` : ""}
+    <div class="row">${u.canInstall ? `<button class="btn" data-upd="install-now">Update now</button>` : `<span class="muted">${esc(u.why || "")}</span> ${download}`}
+      <button class="btn ghost" data-upd="later-popup">Later</button></div>`);
 }
 function renderUpdate() {
   const u = S.update; if (!u) return;
@@ -475,6 +488,8 @@ document.addEventListener("click", async e => {
   const what = b.dataset.upd, u = S.update || {};
   try {
     if (what === "check") { b.disabled = true; const r = await loadUpdate(true); toast(r && r.available ? "Version " + r.latest + " is ready." : (r && r.error) || "You're up to date."); }
+    if (what === "later-popup") closeSheet();
+    if (what === "install-now") { closeSheet(); S.update = await api("/api/update/install", {}); renderUpdate(); loadUpdate(); }
     if (what === "later") { try { localStorage.setItem("grit-update-later", u.latest); } catch (err) {} renderUpdate(); }
     if (what === "notes") openSheet(`<h2>What's new in ${esc(u.latest)}</h2><div class="notes">${esc(u.notes).replace(/\n/g, "<br>")}</div>
       ${u.canInstall ? `<div class="row"><button class="btn" data-upd="install" data-close>Update now</button></div>` : ""}`);
