@@ -249,6 +249,13 @@ async function renderConnect() {
   else if (cur.id === "opencode") {
     const list = (models && models.models) || [];
     body = !cur.installed ? `<div class="linked"><span class="muted">Not installed yet.</span><button class="btn" data-act="pick" data-ai="opencode">Install</button></div>` : `
+    ${c.keys && c.keys.gemini ? `<div class="linked"><div><b class="ok">✓ Free Google key</b> <span class="muted">Gemini makes your videos; OpenCode's shared free models are the backup.</span></div></div>` : `
+    <div class="choice gkey" style="margin:12px 0"><h3>Steadier free videos: add a free Google key</h3>
+      <p class="muted">OpenCode's shared free models are often busy. A free Google key gives you your own daily allowance of Gemini. It takes about a minute:</p>
+      <ol class="muted" style="font-size:13px;margin:6px 0 10px 18px;padding:0"><li>Press <b>Open Google AI Studio</b> and sign in with any Google account.</li><li>Press <b>Create API key</b> there, then <b>Copy</b>.</li><li>Come back and press <b>Paste my key</b>.</li></ol>
+      <div class="row" style="margin-top:0"><button class="btn" data-act="gopen">Open Google AI Studio</button><button class="btn" data-act="gpaste">Paste my key</button></div>
+      <div class="row gmanual" hidden><input type="password" class="free-gemini-1" placeholder="Paste it here (starts with AIza…)" autocomplete="off"><button class="btn" data-act="gsave">Save</button></div>
+    </div>`}
     <label>Free model <select class="ocModel">${list.map(m => `<option value="${esc(m.id)}" ${m.id === models.current ? "selected" : ""}>${esc(m.id)}${m.provider === "opencode" ? "" : " · your key"}</option>`).join("") || `<option value="${esc(models.current || "")}">${esc(models.current || "opencode/big-pickle")}</option>`}</select></label>
     <p class="muted" style="font-size:13px">Free models change often. If one fails or the film looks broken, try another.</p>
     <details class="morekeys"><summary>Add a free key for more models</summary>
@@ -280,6 +287,20 @@ document.addEventListener("click", async e => {
     if (act === "login-codex") { await api("/api/connect/login", { ai: "codex" }); toast("A browser window opened. Sign in to ChatGPT there."); }
     if (act === "code") { await api("/api/connect/code", { code: box.querySelector(".codeIn").value }); toast("Code sent."); }
     if (act === "key") { const r = await api("/api/key", { key: box.querySelector(".keyIn").value }); toast(r.message || "Key saved."); S.switching = false; }
+    if (act === "gopen") { await api("/api/open", { url: "https://aistudio.google.com/apikey" }); toast("Google AI Studio opened in your browser. Create a key, copy it, then press Paste my key."); }
+    if (act === "gpaste" || act === "gsave") {
+      let k = act === "gsave" ? box.querySelector(".free-gemini-1").value.trim() : "";
+      if (act === "gpaste") { try { k = ((await navigator.clipboard.readText()) || "").trim(); } catch (_) { k = ""; } }
+      if (!k.startsWith("AIza")) {  // the clipboard couldn't be read here, or it holds something else: paste by hand
+        box.querySelector(".gmanual").hidden = false; box.querySelector(".free-gemini-1").focus();
+        toast(k ? "That isn't a Google key (they start with AIza). Copy it again, or paste it in the box." : "Paste your key in the box, then press Save.");
+        return;
+      }
+      toast("Checking your key with Google…");
+      const r = await api("/api/freekey", { account: "gemini", key: k, use: true });
+      toast(r.model ? `Done. Free videos now use ${r.model.split("/").pop()}.` : "Key saved.");
+      S.switching = false;
+    }
     if (act === "free") { await api("/api/freekey", { account: b.dataset.acct, key: box.querySelector(".free-" + b.dataset.acct).value }); toast(WIN ? "Key saved, encrypted on this PC." : "Key saved in your Keychain."); }
     if (act === "delfree") { if (!confirm(WIN ? "Remove this key?" : "Remove this key from your Keychain?")) return; await api("/api/freekey", { account: b.dataset.acct, delete: true }); }
     if (act === "delkey") { if (!confirm(WIN ? "Remove the API key?" : "Remove the API key from your Keychain?")) return; await api("/api/key", { delete: true }); toast("Key removed."); }

@@ -25,7 +25,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse, parse_qs
 
-APP_VERSION = "1.9.7"
+APP_VERSION = "1.9.8"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 UI_DIR = os.path.join(APP_DIR, "ui")
 HOME = os.path.expanduser(os.environ.get("FILM_STUDIO_HOME", "~/.grit-film-studio"))
@@ -59,6 +59,32 @@ def _from_store():
 
 
 FROM_STORE = _from_store()
+
+# Text is UTF-8 everywhere. On Windows, Python would otherwise read files and the output of the programs it starts
+# (the AI, node, ffmpeg) in the old Windows code page, and one emoji or curly quote ("'charmap' codec can't decode
+# byte 0x90") would stop a video.
+_utf8_popen_init = subprocess.Popen.__init__
+
+
+def _utf8_popen(self, *a, **kw):
+    if (kw.get("text") or kw.get("universal_newlines")) and not kw.get("encoding"):
+        kw["encoding"] = "utf-8"
+        kw.setdefault("errors", "replace")
+    _utf8_popen_init(self, *a, **kw)
+
+
+subprocess.Popen.__init__ = _utf8_popen
+_builtin_open = open
+
+
+def open(file, mode="r", *a, **kw):  # noqa: A001  (this module's text files are UTF-8)
+    if "b" not in mode and "encoding" not in kw and len(a) < 2:
+        kw["encoding"] = "utf-8"
+        if "r" in mode and "+" not in mode:
+            kw.setdefault("errors", "replace")
+    return _builtin_open(file, mode, *a, **kw)
+
+
 if IS_WIN:
     # On Windows the studio runs without a console (pythonw.exe). Each program it starts gets a console of its own that
     # is never shown, and everything that program starts (the engine's ffmpeg and Python) shares it, so no black
@@ -275,6 +301,7 @@ def tool_env():
     env = dict(os.environ)
     for k in OUTSIDE_KEYS:
         env.pop(k, None)
+    env["PYTHONUTF8"], env["PYTHONIOENCODING"] = "1", "utf-8"  # the studio's Python steps (voice, mix) speak UTF-8 too
     for name, var in (("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")):
         d = os.path.join(AI_HOME, name)
         os.makedirs(d, exist_ok=True)
@@ -808,6 +835,38 @@ BUNDLE_ID = "io.grittech.filmstudio"
 
 def vtuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))[:4])
+
+
+def gemini_key_check(key):
+    """Ask Google whether a Gemini key works (it lists the models the key may use). Returns "" when it works,
+    "invalid" when Google turns it down, or another reason when Google couldn't be reached."""
+    curl = _curl()
+    if not curl:
+        return ""  # no way to ask: keep the key, a video will tell
+    try:
+        r = subprocess.run([curl, "-s", "-m", "20", "-o", os.devnull, "-w", "%{http_code}", "-H", "x-goog-api-key: " + key,
+                            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"],
+                           capture_output=True, text=True, timeout=30)
+        code = (r.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        return "Google couldn't be reached"
+    if code == "200":
+        return ""
+    if code in ("400", "401", "403"):
+        return "invalid"
+    return "Google couldn't be reached (%s)" % (code or "no answer")
+
+
+def best_gemini(ids):
+    """The Gemini model to make videos with on a free key: the newest Flash (Pro's free daily limit is very small)."""
+    def ver(m):
+        g = re.search(r"gemini-(\d+(?:\.\d+)?)", m)
+        return float(g.group(1)) if g else 0.0
+    skip = ("lite", "tts", "image", "embed", "live", "audio", "thinking", "exp", "learnlm", "gemma")
+    ok = [m for m in ids if "gemini" in m and not any(x in m.split("/")[-1] for x in skip)]
+    flash = [m for m in ok if "flash" in m]
+    pick = sorted(flash or ok, key=lambda m: ("preview" not in m, ver(m)))  # stable before preview, then newest
+    return pick[-1] if pick else ""
 
 
 def _curl():
@@ -2062,7 +2121,7 @@ def next_free_model(job, quick=False):
         free = [m["id"] for m in oc_models() if m.get("free")]
     except Exception:  # noqa: BLE001
         free = []
-    free.sort(key=lambda m: not m.startswith("opencode/"))
+    free.sort(key=lambda m: 0 if m.startswith("google/") else 1 if m.startswith("opencode/") else 2)  # Gemini (your key) first
     for m in free:
         if m not in tried:
             tried.append(m)
@@ -2971,11 +3030,24 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "Google AI Studio keys start with AIza."})
             if acct == "openrouter" and not k.startswith("sk-or-"):
                 return self.send(400, {"error": "OpenRouter keys start with sk-or-."})
+            if acct == "gemini" and gemini_key_check(k) == "invalid":
+                return self.send(400, {"error": "Google says this key doesn't work. Copy it again from Google AI Studio (it starts with AIza)."})
             try:
                 key_set(k, acct)
             except Exception as e:  # noqa: BLE001
                 return self.send(500, {"error": str(e)})
-            return self.send(200, {"ok": True})
+            CACHE.pop("oc-models", None)  # list the models the new key opens up
+            out = {"ok": True}
+            if acct == "gemini" and b.get("use"):  # one click: from now on the free videos use Gemini
+                s = load_json(SETTINGS_FILE, {})
+                m = best_gemini([x["id"] for x in oc_models() if x.get("provider") == "google"])
+                s["ai"] = "opencode"
+                if m:
+                    s["ocModel"] = m
+                save_json(SETTINGS_FILE, s)
+                bust()
+                out["model"] = m
+            return self.send(200, out)
         if path == "/api/key":
             if b.get("delete"):
                 key_delete()
